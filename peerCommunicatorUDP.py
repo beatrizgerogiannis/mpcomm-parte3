@@ -13,6 +13,7 @@ from xmlrpc.server import SimpleXMLRPCServer
 import workload
 from bank import Bank, RECUSADO
 from multicast import ReliableFifoMulticast, ROUND_TIMEOUT
+from total_order_multicast import TotalOrderMulticast
 from netconfig import get_public_ip
 
 # Commands sent in each round (C3): WORKLOAD = random | tanenbaum; WORKLOAD_SEED = seed of random
@@ -20,9 +21,9 @@ WORKLOAD_MODES = ('random', 'tanenbaum')
 WORKLOAD = os.environ.get('WORKLOAD', 'random')
 WORKLOAD_SEED = int(os.environ.get('WORKLOAD_SEED', 42))
 
-# Delivery layer (Part 3): fifo = reliable FIFO multicast of Part 2 (default); total = total
-# order (C5), not implemented yet
-ORDERING_MODES = ('fifo',)
+# Delivery layer (Part 3): fifo = reliable FIFO multicast of Part 2 (default); total = Lamport
+# totally ordered multicast (C5) on top of it (total_order_multicast.py)
+ORDERING_MODES = ('fifo', 'total')
 ORDERING = os.environ.get('ORDERING', 'fifo')
 
 PEERS = []
@@ -66,7 +67,8 @@ def record_send(seq, t0):
     else:
       sendTimes[seq] = t0
 
-# Called by the delivery layer for every message, in FIFO order per sender. A delivery of a round
+# Called by the delivery layer for every message, in FIFO order per sender (ORDERING=fifo) or in
+# total order (ORDERING=total; seq is then the k of the command at its sender). A delivery of a round
 # other than the replica's (a late command of the previous round, delivered after reset_replica
 # and before start_round) is ignored: it must not change the state of the new round.
 def onDeliver(sender, seq, payload):
@@ -90,7 +92,11 @@ def onDeliver(sender, seq, payload):
     print('Message ' + str(seq) + ' from process ' + str(sender) + ' of round ' + str(deliveringRound) +
           ' ignored: replica is in round ' + str(replicaNow))
 
-mcast = ReliableFifoMulticast(N, onDeliver)
+# Same interface in both layers; an invalid ORDERING is refused in main()
+if ORDERING == 'total':
+  mcast = TotalOrderMulticast(N, onDeliver)
+else:
+  mcast = ReliableFifoMulticast(N, onDeliver)
 
 # Replica report of one round (C2). Pure: the caller holds bankLock. Balances go as strings
 # because xmlrpc only has 32-bit integers. stats (C6, optional): cost of the round, all integers;
@@ -219,9 +225,6 @@ def main():
     print('Invalid WORKLOAD ' + repr(WORKLOAD) + ': use one of ' + ', '.join(WORKLOAD_MODES))
     sys.exit(1)
   print('Workload: ' + WORKLOAD + ', seed ' + str(WORKLOAD_SEED))
-  if ORDERING == 'total':
-    print('ORDERING=total ainda não implementado')
-    sys.exit(1)
   if ORDERING not in ORDERING_MODES:
     print('Invalid ORDERING ' + repr(ORDERING) + ': use one of ' + ', '.join(ORDERING_MODES))
     sys.exit(1)

@@ -747,3 +747,21 @@ A Métrica 4 (issue #4) compara o custo de `ORDERING=fifo` e `ORDERING=total` no
 - A linha `Round N finished: ...` mostra também `data sent` e `acks sent`.
 - Testes: `tests/test_multicast.py` (`data_sent` por destino, ACKs de duplicata e de rodada passada contados, rodada futura não, contadores zerados na rodada nova) e `tests/test_peer.py` (relatório com e sem `stats`, latência com envio antes e depois da entrega, só comandos próprios, rodada anterior ignorada, `reset_replica`, `round_stats` só com inteiros).
 - `total_order.py`, `reliability.py`, `transport.py`, `bank.py`, `workload.py`, `comparisonServer.py`, `docker-compose.yml` e `scripts/` não mudaram.
+
+## Parte 3 #3b: TotalOrderMulticast (ORDERING=total)
+
+### O que era
+`total_order.py` tinha a lógica de Lamport testada isolada, mas nenhuma camada de entrega a usava. Com `ORDERING=total` o peer imprimia `ORDERING=total ainda não implementado` e saía com código 1.
+
+### Por que era problema
+Sem a camada, as réplicas continuavam recebendo os comandos de remetentes diferentes em ordens diferentes (Métrica 3 `DIVERGENT` no cenário do livro) e não havia custo da ordem total para a Métrica 4.
+
+### O que mudou
+- `total_order_multicast.py` (novo): `TotalOrderMulticast(n_peers, on_deliver)`, com a mesma interface do `ReliableFifoMulticast` (`start`, `start_round`, `wait_all_ready`, `multicast` → `k`, `end_round`, `wait_complete`, `wait_acked`, `delivered_log`, `stats`, `describe_missing`, `currentRound`). Compõe um `ReliableFifoMulticast` interno e usa uma `LamportQueue` por rodada; as mensagens C5 vão no payload do DATA.
+- Envio: uma fila de saída e uma única thread de envio, a única que chama `multicast()` e `end_round()` do FIFO interno (o `nextSeq` não tem lock e o `netsim.send` pode dormir). Cada CMD/TACK/TEND recebe o `ts` (`stamp()`) sob o lock da camada no momento em que entra na fila, então cada peer põe suas mensagens no canal em ordem crescente de `ts`. A thread de envio só manda um item se o FIFO interno ainda está na rodada do item (sobra de uma rodada com timeout é descartada com uma linha de log), sob um `sendLock` que o `start_round` também segura.
+- Recepção (callback do FIFO, thread receptora): descarta mensagem de outra rodada; `observe(ts)` antes de qualquer `stamp()`; CMD novo de outro peer gera um TACK (enfileirado, nunca enviado da thread receptora); TACK e TEND vão para a `LamportQueue`; tipo desconhecido ou malformado é descartado com uma linha de log (sem ERROR/WARNING). Os comandos liberados por `pop_deliverable()` vão para `on_deliver(sender, k, cmd)` fora do lock da camada, em ordem total.
+- Fim da rodada: `end_round()` enfileira o TEND (`n` = CMDs enviados). O END do FIFO interno (que anuncia `total = nextSeq`) só é pedido depois do meu TEND, do TEND dos N e de todos os TACKs devidos (`tacks_due()`). `wait_complete` exige o FIFO completo e `is_done()`, com um só prazo. `wait_acked` espera a fila de saída esvaziar antes de esperar os ACKs; se não esvaziar no prazo, imprime ERROR (timeout de verdade).
+- `stats()` = o do FIFO interno + `tacks_sent`; `describe_missing()` = o do FIFO + `; total order: ` + `LamportQueue.describe()`; `delivered_log()` = log `[(sender, k)]` em ordem total.
+- `peerCommunicatorUDP.py`: `ORDERING_MODES = ('fifo', 'total')`; com `total` o `mcast` é um `TotalOrderMulticast`, senão o `ReliableFifoMulticast` de antes. Saiu a mensagem "ainda não implementado". O `main()` não mudou.
+- `tests/test_total_order_multicast.py` (novo): `k` e `ts` crescentes, TACK só para CMD de outro peer e com `ts` maior, duplicata e tipo desconhecido descartados, END só depois dos TENDs e TACKs, entrega bloqueada no início da fila, entrega atrasada da rodada anterior ignorada, sobra de rodada não enviada na seguinte; e 3 instâncias numa rede falsa em memória (atraso aleatório por mensagem, FIFO por canal), 2 rodadas de 5 DEPOSITAR/JUROS na mesma conta por peer, 5 sementes: logs idênticos e completos, mesmo saldo, `tacks_sent` e `data_sent` esperados.
+- `multicast.py`, `total_order.py`, `reliability.py`, `transport.py`, `bank.py`, `workload.py`, `comparisonServer.py`, `docker-compose.yml` e `scripts/` não mudaram. Repassar `ORDERING` no Compose é da issue #5.

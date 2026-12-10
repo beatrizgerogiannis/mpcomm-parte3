@@ -18,7 +18,7 @@ Ver `docs/contratos.md` (fonte única; não duplicar aqui).
 ```
 peer (peerCommunicatorUDP.py)
   -> bank.py / workload.py                  (aplicação)
-  -> TotalOrderMulticast                    (total_order_multicast.py, ORDERING=total, a criar)
+  -> TotalOrderMulticast                    (total_order_multicast.py, ORDERING=total, pronto, #3)
   -> ReliableFifoMulticast                  (multicast.py)
   -> reliability.py / transport.py / netsim.py
 
@@ -41,7 +41,7 @@ Lógica pura do Lamport: total_order.py (pronto, #2), usada pela TotalOrderMulti
 - `peerCommunicatorUDP.py` — peer: registro, sinal de início, laço de rodadas, relatório C2/C6.
 - `bank.py` — réplica do banco (C1).
 - `workload.py` — gerador de carga (C3).
-- `total_order_multicast.py` — `TotalOrderMulticast` (a criar, #3b).
+- `total_order_multicast.py` — `TotalOrderMulticast` (pronto, #3b): fila de saída + thread de envio sobre o `ReliableFifoMulticast`.
 - `total_order.py` — lógica pura do Lamport (`LamportQueue`).
 - `multicast.py` — `ReliableFifoMulticast`: UDP, ACK, retransmissão, hold-back FIFO, custo C6.
 - `reliability.py` — lógica pura da entrega confiável (`RoundState`, `PendingSends`).
@@ -53,7 +53,7 @@ Lógica pura do Lamport: total_order.py (pronto, #2), usada pela TotalOrderMulti
 - `comparisonServer.py` — inicia as rodadas e calcula as Métricas 1–3 (4 a fazer).
 - `scripts/run_scenario.sh`, `scripts/run_peer.sh`, `scripts/run_servers.sh` — execução.
 - `docker-compose.yml`, `Dockerfile`, `requirements.txt` — execução local.
-- `tests/` — unittest; `tests/test_total_order.py` cobre `total_order.py`; `tests/check_logs.py` verifica os logs.
+- `tests/` — unittest; `tests/test_total_order.py` cobre `total_order.py`; `tests/test_total_order_multicast.py` cobre a camada; `tests/check_logs.py` verifica os logs.
 - `docs/contratos.md`, `CHANGES.md`, `README.md`, `docs/evidencias/`.
 
 ## Como testar
@@ -83,7 +83,7 @@ Com `ORDERING=total`, `DIVERGENT` na Métrica 3 é falha do critério (mas a sa�
 
 - [x] #1 contratos em `docs/contratos.md`
 - [x] #2 `total_order.py`
-- [ ] #3 `TotalOrderMulticast` — 3a custo C6 feito na branch `issue-3-total-order-multicast`; 3b camada a fazer (Beatriz)
+- [x] #3 `TotalOrderMulticast` — 3a custo C6; 3b camada `ORDERING=total` (branch `issue-3b-total-order-layer`)
 - [ ] #4 Métrica 4 (Matheus)
 - [ ] #5 `ORDERING` em compose/scripts + `run_experiments.sh` (Geovanne)
 - [ ] #6 diagramas (Geovanne)
