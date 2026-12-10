@@ -4,4 +4,3 @@ __pycache__/
 .venv/
 *.log
 compose-up.out
-CLAUDE.md
