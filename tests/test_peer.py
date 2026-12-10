@@ -63,6 +63,20 @@ class TestBuildReport(unittest.TestCase):
 		self.assertEqual(report["balances"]["A"], "111000")
 		self.assertNotEqual(report["hash"], self.report["hash"])
 
+	def test_without_stats_is_the_part2_report(self):
+		# stats=None (or omitted): exactly the same report as before C6
+		self.assertEqual(build_report(3, self.log, self.results, self.bank, None), self.report)
+		self.assertNotIn("stats", self.report)
+
+	def test_with_stats(self):
+		stats = {"ordering": "fifo", "cmds_sent": 5, "data_sent": 21, "acks_sent": 21,
+				 "retransmissions": 0, "lat_ms": [3, 7, 2, 5, 4]}
+		report = build_report(3, self.log, self.results, self.bank, stats)
+		self.assertEqual(report["stats"], stats)
+		# The other fields do not change
+		self.assertEqual({k: v for k, v in report.items() if k != "stats"}, self.report)
+		self.assertEqual(json.loads(json.dumps(report)), report)
+
 	def test_report_is_a_copy(self):
 		# Later deliveries must not change a report already built
 		self.bank.apply(dep("B", 1))
@@ -72,9 +86,9 @@ class TestBuildReport(unittest.TestCase):
 
 
 class FakeMulticast:
-	# Only what onDeliver reads: the round the delivery layer is delivering
-	def __init__(self, number):
-		self.currentRound = None if number is None else SimpleNamespace(number=number)
+	# Only what onDeliver reads: the round the delivery layer is delivering (and my ID in it)
+	def __init__(self, number, myself=None):
+		self.currentRound = None if number is None else SimpleNamespace(number=number, myself=myself)
 
 
 class TestRoundGuard(unittest.TestCase):
@@ -124,6 +138,70 @@ class TestRoundGuard(unittest.TestCase):
 		self.assertEqual(report["log"], [[0, 0], [1, 0]])
 		self.assertEqual(report["results"], [[0, 0, OK], [1, 0, OK]])
 		self.assertEqual(report["balances"]["A"], "111100")
+
+
+class TestLatency(unittest.TestCase):
+	# lat_ms (C6): ms between mcast.multicast() and the delivery of my own command to my replica
+
+	def setUp(self):
+		self.realMcast = peer.mcast
+		peer.mcast = FakeMulticast(2, myself=1)
+		peer.reset_replica(2)
+
+	def tearDown(self):
+		peer.mcast = self.realMcast
+		peer.reset_replica(None)
+
+	def deliver_at(self, t, sender, seq, cmd=None):
+		with mock.patch.object(peer.time, "monotonic", return_value=t):
+			peer.onDeliver(sender, seq, cmd or dep("A", 100))
+
+	def test_send_then_deliver(self):
+		# Times exact in binary (10.125 - 10.0 = 0.125 s), so int() does not truncate 125 to 124
+		peer.record_send(0, 10.0)
+		self.deliver_at(10.125, 1, 0)
+		self.assertEqual(peer.latencies, [125])
+
+	def test_deliver_before_multicast_returns(self):
+		# The copy to myself may be delivered before mcast.multicast() returns the seq
+		self.deliver_at(10.0625, 1, 0)
+		self.assertEqual(peer.latencies, [])
+		peer.record_send(0, 10.0)
+		self.assertEqual(peer.latencies, [62])
+
+	def test_only_my_commands(self):
+		peer.record_send(0, 10.0)
+		self.deliver_at(10.010, 0, 0)   # seq 0 of another sender
+		self.deliver_at(10.020, 2, 0)
+		self.assertEqual(peer.latencies, [])
+		self.deliver_at(10.25, 1, 0)
+		self.assertEqual(peer.latencies, [250])
+
+	def test_other_round_not_measured(self):
+		peer.record_send(0, 10.0)
+		peer.mcast = FakeMulticast(1, myself=1)   # late delivery of the previous round
+		self.deliver_at(10.050, 1, 0)
+		self.assertEqual(peer.latencies, [])
+
+	def test_reset_clears(self):
+		peer.record_send(0, 10.0)
+		self.deliver_at(10.010, 1, 0)
+		peer.record_send(1, 11.0)
+		peer.reset_replica(3)
+		self.assertEqual((peer.latencies, peer.sendTimes, peer.deliverTimes), ([], {}, {}))
+
+	def test_round_stats(self):
+		peer.record_send(0, 10.0)
+		self.deliver_at(10.5, 1, 0)
+		mcastStats = {"retransmissions": 4, "data_sent": 21, "acks_sent": 23, "duplicates": 2,
+					  "gaps": 0, "held_back": 0}
+		stats = peer.round_stats(5, mcastStats)
+		self.assertEqual(stats, {"ordering": "fifo", "cmds_sent": 5, "data_sent": 21,
+								 "acks_sent": 23, "retransmissions": 4, "lat_ms": [500]})
+		for (k, v) in stats.items():
+			if k != "ordering":
+				for x in (v if isinstance(v, list) else [v]):
+					self.assertIsInstance(x, int)
 
 
 class TestSendLog(unittest.TestCase):

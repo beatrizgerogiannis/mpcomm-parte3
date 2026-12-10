@@ -41,6 +41,10 @@ class Round:
     self.allReady = threading.Event()   # set when handshakes from all N peers were received
     self.complete = threading.Event()   # set when all messages and ENDs were received
     self.retransmissions = 0
+    # Cost of the round (C6): READY/DATA/END sent for the first time (myself included) and ACKs
+    # sent (duplicates and ACKs of past rounds included, counted in the current round)
+    self.dataSent = 0
+    self.acksSent = 0
     self.gapsDetected = 0
     self.payloads = {}   # (sender, seq) -> payload, kept from reception until delivery
     self.nextSeq = 0     # seq of my next DATA (= number of multicast() calls in the round)
@@ -143,6 +147,8 @@ class ReliableFifoMulticast:
     with self.roundLock:
       rnd = self._round()
       return {'retransmissions': rnd.retransmissions,
+              'data_sent': rnd.dataSent,
+              'acks_sent': rnd.acksSent,
               'duplicates': rnd.state.duplicates,
               'gaps': rnd.gapsDetected,
               'held_back': rnd.state.held_back}
@@ -182,6 +188,10 @@ class ReliableFifoMulticast:
       # Registered before sending, so that a fast ACK always finds it
       self.pending.add(pending_key(addr, msg), msgPack, time.monotonic())
     netsim.send(self.sendSocket, msgPack, (addr, PEER_UDP_PORT))
+    # Called only by the main thread, which is also the one that changes currentRound, so the
+    # message belongs to the current round. Not nested in pendingCond (lock order).
+    with self.roundLock:
+      self.currentRound.dataSent += 1
 
 
 # Long-lived receiver thread (started once): reads the UDP socket forever, ACKs every
@@ -241,6 +251,9 @@ class MsgHandler(threading.Thread):
     # ACKs go to the receive port of the sender (handled by its receiver thread)
     # (sent directly, without netsim, as before: transport.send would also apply netsim to ACKs)
     self.mc.sendSocket.sendto(transport.encode(ack), (dest, PEER_UDP_PORT))
+    # Counted in the current round (the caller already holds the reentrant round lock)
+    with self.mc.roundLock:
+      self.mc.currentRound.acksSent += 1
 
   def handleMessage(self, msg, addr):
     kind = msg[0]

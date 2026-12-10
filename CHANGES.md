@@ -730,3 +730,20 @@ Para as réplicas ficarem consistentes, todas precisam aplicar os comandos na me
 - `tests/test_total_order.py` (novo): regra de Lamport, desempate por ID, N confirmações, TACK antes do CMD, bloqueio no início da fila, duplicatas, cenário do livro (depósito × juros com ordens opostas nas réplicas, mesmo saldo final) e simulação de 3 processos com canais FIFO e entrega aleatória em 200 sementes (todas as réplicas entregam os 15 CMDs na mesma ordem `(ts, remetente)`).
 - A simulação falha se o desempate por ID for trocado pela ordem de chegada ou se a entrega exigir menos que N confirmações (verificado alterando essas linhas numa cópia: 186 e 162 das 200 sementes com réplicas divergentes).
 - A integração com a rede (`TotalOrderMulticast`, `ORDERING`) fica para a issue #3; nenhum arquivo existente mudou de comportamento.
+
+## Parte 3 #3a: custo por rodada (C6)
+
+### O que era
+O relatório C2 só trazia log, resultados, saldos e hash. O custo da camada de entrega (datagramas, ACKs, retransmissões) e a latência dos comandos não eram medidos, então não havia linha de base FIFO para comparar com a ordem total.
+
+### Por que era problema
+A Métrica 4 (issue #4) compara o custo de `ORDERING=fifo` e `ORDERING=total` no mesmo experimento. Sem os números da camada FIFO atual não há com o que comparar a ordem total.
+
+### O que mudou
+- `multicast.py`: `Round` ganha `dataSent` (READY/DATA/END na 1ª transmissão por `sendReliable`, inclusive para mim mesmo) e `acksSent` (todo ACK de `MsgHandler.sendAck`, inclusive de duplicatas e de rodadas passadas, contado na rodada atual; mensagem de rodada futura continua sem ACK e não conta). Os dois são atualizados sob `roundLock`, fora de `pendingCond` e sem `bankLock`. `stats()` devolve também `data_sent` e `acks_sent`.
+- `peerCommunicatorUDP.py`: `ORDERING` (padrão `fifo`). Em `main()`, `total` imprime `ORDERING=total ainda não implementado` e sai com código 1, e outro valor é recusado como o `WORKLOAD`. Imprime `Ordering: fifo`.
+- Latência (`lat_ms`): o peer guarda `time.monotonic()` antes de `mcast.multicast(cmd)` e registra com o `seq` devolvido (`record_send`, só `bankLock`, depois da chamada). `onDeliver` mede quando o remetente é o meu ID na rodada e a rodada é a da réplica. Como a cópia para mim mesmo pode ser entregue antes de `multicast()` voltar, quem chega por último calcula `int((entrega - t0) * 1000)`. Tudo é zerado em `reset_replica`.
+- `build_report(myself, log, results, bank, stats=None)`: com `stats`, o relatório ganha `report["stats"]` (C6: `ordering`, `cmds_sent`, `data_sent`, `acks_sent`, `retransmissions`, `lat_ms`, todos inteiros). Sem `stats`, o relatório é idêntico ao da Parte 2. `cmds_sent` conta os comandos realmente enviados (= `len(cmds)`, ou 0 se os handshakes deram timeout).
+- A linha `Round N finished: ...` mostra também `data sent` e `acks sent`.
+- Testes: `tests/test_multicast.py` (`data_sent` por destino, ACKs de duplicata e de rodada passada contados, rodada futura não, contadores zerados na rodada nova) e `tests/test_peer.py` (relatório com e sem `stats`, latência com envio antes e depois da entrega, só comandos próprios, rodada anterior ignorada, `reset_replica`, `round_stats` só com inteiros).
+- `total_order.py`, `reliability.py`, `transport.py`, `bank.py`, `workload.py`, `comparisonServer.py`, `docker-compose.yml` e `scripts/` não mudaram.

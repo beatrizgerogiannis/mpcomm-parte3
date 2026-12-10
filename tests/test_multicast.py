@@ -93,6 +93,40 @@ class TestSend(Base):
 			mc.multicast({})
 
 
+class TestCost(Base):
+	# C6 counters: data_sent (READY/DATA/END, 1st transmission, myself included) and acks_sent
+
+	def test_data_sent_counts_first_transmissions_to_every_peer(self):
+		self.assertEqual(self.mc.stats()['data_sent'], 2)   # READY to the 2 peers
+		self.mc.multicast(CMD0)
+		self.mc.multicast(CMD1)
+		self.mc.end_round()
+		st = self.mc.stats()
+		self.assertEqual((st['data_sent'], st['acks_sent'], st['retransmissions']), (2 + 4 + 2, 0, 0))
+
+	def test_acks_sent_includes_duplicates(self):
+		self.receive(('READY', 1, 1))
+		self.receive(('DATA', 1, 1, 0, CMD0))
+		self.receive(('DATA', 1, 1, 0, CMD0))   # duplicate: ACKed again
+		self.receive(('END', 1, 1, 1))
+		self.assertEqual(self.mc.stats()['acks_sent'], 4)
+		self.assertEqual(self.mc.stats()['data_sent'], 2)   # ACKs are not data
+
+	def test_ack_of_past_round_counted_in_current_round_future_not_counted(self):
+		self.mc.start_round(2, 0, PEERS)
+		self.receive(('DATA', 1, 1, 0, CMD0))   # past round: ACKed
+		self.receive(('DATA', 3, 1, 0, CMD0))   # future round: no ACK
+		st = self.mc.stats()
+		self.assertEqual((st['acks_sent'], st['data_sent']), (1, 2))
+
+	def test_new_round_zeroes_counters(self):
+		self.mc.multicast(CMD0)
+		self.receive(('DATA', 1, 1, 0, CMD0))
+		self.mc.start_round(2, 0, PEERS)
+		st = self.mc.stats()
+		self.assertEqual((st['data_sent'], st['acks_sent']), (2, 0))
+
+
 class TestDeliver(Base):
 
 	def test_holdback_delivers_payloads_in_fifo_order(self):

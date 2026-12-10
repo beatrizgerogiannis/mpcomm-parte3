@@ -20,6 +20,11 @@ WORKLOAD_MODES = ('random', 'tanenbaum')
 WORKLOAD = os.environ.get('WORKLOAD', 'random')
 WORKLOAD_SEED = int(os.environ.get('WORKLOAD_SEED', 42))
 
+# Delivery layer (Part 3): fifo = reliable FIFO multicast of Part 2 (default); total = total
+# order (C5), not implemented yet
+ORDERING_MODES = ('fifo',)
+ORDERING = os.environ.get('ORDERING', 'fifo')
+
 PEERS = []
 myIpAddr = None
 
@@ -29,6 +34,12 @@ myIpAddr = None
 bank = Bank()
 results = []   # (sender, seq, result) of the current round, in delivery order
 replicaRound = None   # round whose commands the replica applies (set by reset_replica)
+# Latency of my own commands (C6 lat_ms), also guarded by bankLock and zeroed every round.
+# The multicast to myself may be delivered before mcast.multicast() returns its seq, so whichever
+# of the two events comes second computes the latency: record_send() or onDeliver().
+sendTimes = {}      # seq -> time.monotonic() of the multicast, own commands not yet delivered
+deliverTimes = {}   # seq -> time.monotonic() of the delivery, own commands delivered first
+latencies = []      # lat_ms of my commands of the round, in delivery order
 bankLock = threading.Lock()
 
 # Zeroes the replica for a new round. Called BEFORE mcast.start_round: until then the delivery
@@ -38,12 +49,28 @@ def reset_replica(roundNumber):
   with bankLock:
     bank.reset()
     results.clear()
+    sendTimes.clear()
+    deliverTimes.clear()
+    latencies.clear()
     replicaRound = roundNumber
+
+def elapsed_ms(t0, t1):
+  return int((t1 - t0) * 1000)
+
+# Called by the main thread after mcast.multicast(cmd) returned seq; t0 was taken just before
+# that call. Takes only bankLock: never call mcast inside it.
+def record_send(seq, t0):
+  with bankLock:
+    if seq in deliverTimes:
+      latencies.append(elapsed_ms(t0, deliverTimes.pop(seq)))
+    else:
+      sendTimes[seq] = t0
 
 # Called by the delivery layer for every message, in FIFO order per sender. A delivery of a round
 # other than the replica's (a late command of the previous round, delivered after reset_replica
 # and before start_round) is ignored: it must not change the state of the new round.
 def onDeliver(sender, seq, payload):
+  now = time.monotonic()
   delivering = mcast.currentRound   # the receiver thread holds the round lock while calling us
   deliveringRound = delivering.number if delivering is not None else None
   with bankLock:
@@ -51,6 +78,11 @@ def onDeliver(sender, seq, payload):
     if sameRound:
       result = bank.apply(payload)
       results.append((sender, seq, result))
+      if sender == delivering.myself:   # my own command: latency multicast -> delivery here
+        if seq in sendTimes:
+          latencies.append(elapsed_ms(sendTimes.pop(seq), now))
+        else:
+          deliverTimes[seq] = now
     replicaNow = replicaRound
   if sameRound:
     print('Message ' + str(seq) + ' from process ' + str(sender) + ': ' + result)
@@ -61,19 +93,34 @@ def onDeliver(sender, seq, payload):
 mcast = ReliableFifoMulticast(N, onDeliver)
 
 # Replica report of one round (C2). Pure: the caller holds bankLock. Balances go as strings
-# because xmlrpc only has 32-bit integers.
-def build_report(myself, log, results, bank):
-  return {'peer': myself,
-          'log': [[s, k] for (s, k) in log],
-          'results': [[s, k, r] for (s, k, r) in results],
-          'balances': {conta: str(saldo) for (conta, saldo) in bank.balances().items()},
-          'hash': bank.state_hash()}
+# because xmlrpc only has 32-bit integers. stats (C6, optional): cost of the round, all integers;
+# without it the report is the same as in Part 2.
+def build_report(myself, log, results, bank, stats=None):
+  report = {'peer': myself,
+            'log': [[s, k] for (s, k) in log],
+            'results': [[s, k, r] for (s, k, r) in results],
+            'balances': {conta: str(saldo) for (conta, saldo) in bank.balances().items()},
+            'hash': bank.state_hash()}
+  if stats is not None:
+    report['stats'] = dict(stats)
+  return report
 
 # Report of the replica as it is now. Its log is taken from the results, under bankLock, so that
 # it always matches the balances (mcast.delivered_log() cannot be called holding bankLock).
-def current_report(myself):
+def current_report(myself, stats=None):
   with bankLock:
-    return build_report(myself, [(s, k) for (s, k, _) in results], results, bank)
+    return build_report(myself, [(s, k) for (s, k, _) in results], results, bank, stats)
+
+# Cost of the round (C6). mcastStats = mcast.stats(), taken before (not holding bankLock).
+def round_stats(cmdsSent, mcastStats):
+  with bankLock:
+    lat = list(latencies)
+  return {'ordering': ORDERING,
+          'cmds_sent': cmdsSent,
+          'data_sent': mcastStats['data_sent'],
+          'acks_sent': mcastStats['acks_sent'],
+          'retransmissions': mcastStats['retransmissions'],
+          'lat_ms': lat}
 
 # Cents -> reais in the Brazilian format: 102010 -> '1.020,10'
 def format_reais(cents):
@@ -172,6 +219,13 @@ def main():
     print('Invalid WORKLOAD ' + repr(WORKLOAD) + ': use one of ' + ', '.join(WORKLOAD_MODES))
     sys.exit(1)
   print('Workload: ' + WORKLOAD + ', seed ' + str(WORKLOAD_SEED))
+  if ORDERING == 'total':
+    print('ORDERING=total ainda não implementado')
+    sys.exit(1)
+  if ORDERING not in ORDERING_MODES:
+    print('Invalid ORDERING ' + repr(ORDERING) + ': use one of ' + ', '.join(ORDERING_MODES))
+    sys.exit(1)
+  print('Ordering: ' + ORDERING)
 
   peerServer = ReusableSimpleXMLRPCServer(
     ('0.0.0.0', PEER_TCP_PORT),
@@ -211,6 +265,7 @@ def main():
 
     # Block until all handshakes were received (or timeout)
     timedOut = not mcast.wait_all_ready(ROUND_TIMEOUT)
+    cmdsSent = 0
     if not timedOut:
       print('Main Thread: Received all handshakes. Sending data messages.')
 
@@ -219,7 +274,10 @@ def main():
       for cmd in cmds:
         # Wait some random time between successive messages
         time.sleep(random.randrange(10,100)/1000)
-        mcast.multicast(cmd)
+        t0 = time.monotonic()
+        seq = mcast.multicast(cmd)
+        cmdsSent += 1
+        record_send(seq, t0)   # after the call: never hold bankLock while calling mcast
 
       # Tell all processes that I have no more messages to send (and how many I sent)
       mcast.end_round()
@@ -238,11 +296,12 @@ def main():
     logList = mcast.delivered_log()
     st = mcast.stats()
     print('Round ' + str(roundNumber) + ' finished: ' + str(len(logList)) + ' messages delivered, ' +
+          str(st['data_sent']) + ' data sent, ' + str(st['acks_sent']) + ' acks sent, ' +
           str(st['retransmissions']) + ' retransmissions, ' + str(st['duplicates']) + ' duplicates discarded, ' +
           str(st['gaps']) + ' gaps detected, ' + str(st['held_back']) + ' held back')
 
     # Report of the replica (C2), with the log that matches its balances
-    report = current_report(myself)
+    report = current_report(myself, round_stats(cmdsSent, st))
     balances = {conta: int(saldo) for (conta, saldo) in report['balances'].items()}
     refused = sum(1 for (_, _, r) in report['results'] if r == RECUSADO)
     print('Replica ' + str(myself) + ' round ' + str(roundNumber) + ': hash=' + report['hash'][:12] +
