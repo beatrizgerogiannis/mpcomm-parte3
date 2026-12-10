@@ -765,3 +765,27 @@ Sem a camada, as réplicas continuavam recebendo os comandos de remetentes difer
 - `peerCommunicatorUDP.py`: `ORDERING_MODES = ('fifo', 'total')`; com `total` o `mcast` é um `TotalOrderMulticast`, senão o `ReliableFifoMulticast` de antes. Saiu a mensagem "ainda não implementado". O `main()` não mudou.
 - `tests/test_total_order_multicast.py` (novo): `k` e `ts` crescentes, TACK só para CMD de outro peer e com `ts` maior, duplicata e tipo desconhecido descartados, END só depois dos TENDs e TACKs, entrega bloqueada no início da fila, entrega atrasada da rodada anterior ignorada, sobra de rodada não enviada na seguinte; e 3 instâncias numa rede falsa em memória (atraso aleatório por mensagem, FIFO por canal), 2 rodadas de 5 DEPOSITAR/JUROS na mesma conta por peer, 5 sementes: logs idênticos e completos, mesmo saldo, `tacks_sent` e `data_sent` esperados.
 - `multicast.py`, `total_order.py`, `reliability.py`, `transport.py`, `bank.py`, `workload.py`, `comparisonServer.py`, `docker-compose.yml` e `scripts/` não mudaram. Repassar `ORDERING` no Compose é da issue #5.
+
+## Parte 3: correções da revisão (validação C5, teste de ordem da fila, contrato da Métrica 4)
+
+### O que era
+- A camada de ordem total só verificava se os campos do C5 existiam. Um TEND com `n="20"` entrava na `LamportQueue` e quebrava `is_done()` (soma de `int` com `str`) na thread principal. Um TACK com `of=[9, 7]` (N=3) ou `of=[1]` também passava, e `True` era aceito como inteiro.
+- A ordem crescente de `ts` na fila de saída, de que a prova do `total_order.py` depende, não tinha teste com as duas threads que enfileiram concorrendo. O teste de que `start_round` espera a thread de envio também faltava.
+- O exemplo de `stats` do C6 não fechava (`data_sent: 180` não sai de nenhum N e n), e a Métrica 4 não fixava `cmds`, `per_cmd`, percentis, `ordering` misto nem o caso de relatórios só com parte dos `stats`.
+- Comentários desatualizados: `multicast.py` dizia que `sendReliable` é chamado "só pela thread principal" e mandava ler os contratos no `CLAUDE.md`; o `docs/contratos.md` ainda dizia "a criar" sobre a `TotalOrderMulticast`.
+
+### O que mudou
+- `total_order_multicast.py`: `check_c5(kind, payload, n_peers)` roda antes de qualquer chamada à `LamportQueue`. Exige inteiros de verdade (`int` e não `bool`, como `_is_int` do `transport.py`) em `ts`, `k` (CMD), `n` (TEND) e nos dois elementos de `of` (TACK); `n >= 0`; `of` com exatamente 2 elementos e `0 <= of[0] < N`. A falha cai no descarte "malformed" que já existia (uma linha de log, sem ERROR/WARNING). Mensagens válidas seguem o mesmo caminho de antes: a entrega da ordem total não mudou.
+- `tests/test_total_order_multicast.py`:
+  - `TestMalformed` (N=3): TEND com `n="20"`, `n=-1` e `ts=True`; TACK com `of=[1, "7"]`, `[1]`, `[9, 7]` e `[True, 7]`; CMD com `k="0"` e `ts=8.0`. Todos são descartados sem tocar a `LamportQueue`, e `describe_missing()`/`is_done()` continuam funcionando.
+  - `TestQueueOrder`: CMDs da thread principal e TACKs da thread receptora ao mesmo tempo (150 + 150), com uma fila de saída que registra os `ts` na ordem em que a thread de envio os tira; exige ordem estritamente crescente. A pausa aleatória depois de `stamp()` e no `put` amplia a janela da corrida. Verificado numa cópia: separar `stamp()` do enfileiramento (o `put` fora do lock, ou o `stamp()` fora do lock) faz o teste falhar em 10 de 10 execuções.
+  - `test_start_round_waits_for_item_being_sent`: com o `multicast` interno bloqueado num `threading.Event`, `start_round` espera a thread de envio, e o CMD sai na rodada 1. Falha se `start_round` não segurar o `sendLock`.
+  - `Base` ganha `PEERS` e `OUTQ`, e `make_tom` ganha `outq`, para esses testes.
+- `docs/contratos.md`:
+  - Exemplo de `stats` coerente com N=3, 20 comandos e `ORDERING=total` (`data_sent` 189, `acks_sent` 191).
+  - Fórmula do `data_sent`: `N·(N·n + 3)` em `total` e `N·(n + 2)` em `fifo`.
+  - Métrica 4 fixada: `cmds` = soma de `cmds_sent`; `datagrams` = soma de `data_sent + acks_sent + retransmissions`; `per_cmd` com `"%.2f"`; percentis nearest-rank sobre a união dos `lat_ms` (lista vazia → 0); `ordering` comum ou `mixed`; qualquer relatório sem `stats` → `n/a`.
+  - A linha de exemplo da Métrica 4 está marcada como ilustrativa, e saiu o "a criar".
+- `multicast.py`: só comentários. Quem chama `multicast`/`end_round`/`sendReliable` é uma única thread (a principal em `fifo`, a thread de envio da `TotalOrderMulticast` sob `sendLock` em `total`), e a referência aponta para `docs/contratos.md`.
+- `.gitignore`: `logfile*.json`.
+- `total_order.py`, `reliability.py`, `transport.py`, `bank.py`, `workload.py`, `comparisonServer.py`, `docker-compose.yml` e `scripts/` não mudaram.

@@ -4,7 +4,7 @@ Formatos e interfaces que os módulos e os integrantes do grupo compartilham. **
 
 ## Interface de entrega
 
-As duas implementações da entrega (`ReliableFifoMulticast` em `multicast.py` e `TotalOrderMulticast` em `total_order_multicast.py`, a criar) seguem a mesma interface, e a aplicação não muda ao trocar uma pela outra:
+As duas implementações da entrega (`ReliableFifoMulticast` em `multicast.py` e `TotalOrderMulticast` em `total_order_multicast.py`) seguem a mesma interface, e a aplicação não muda ao trocar uma pela outra:
 
 - `multicast(payload: dict)`
 - callback `on_deliver(sender: int, seq: int, payload: dict)`
@@ -99,23 +99,33 @@ Payload do DATA da camada FIFO quando `ORDERING=total`. A camada FIFO (`multicas
 
 Campo novo `"stats"`; relatórios sem `stats` continuam válidos.
 
+Exemplo de um peer com N=3, 20 comandos por peer e `ORDERING=total` (`lat_ms` encurtado: tem um valor por comando próprio entregue):
+
 ```json
-"stats": {"ordering": "total", "cmds_sent": 20, "data_sent": 180, "acks_sent": 180,
+"stats": {"ordering": "total", "cmds_sent": 20, "data_sent": 189, "acks_sent": 191,
           "retransmissions": 4, "lat_ms": [85, 120, 97]}
 ```
 
 - `cmds_sent` = comandos da aplicação enviados por este peer.
-- `data_sent` = datagramas READY/DATA/END enviados pela 1ª vez (inclui os enviados a si mesmo).
-- `acks_sent` = ACKs da camada confiável.
+- `data_sent` = datagramas READY/DATA/END enviados pela 1ª vez (inclui os enviados a si mesmo). Numa rodada completa, com N peers e n comandos por peer, cada peer envia a N destinos 1 READY, os seus DATA e 1 END:
+  - `fifo`: DATA = n CMDs, então `data_sent = N·(n + 2)`;
+  - `total`: DATA = n CMDs + (N-1)·n TACKs + 1 TEND, então `data_sent = N·(N·n + 3)` (N=3, n=20: 189).
+- `acks_sent` = ACKs da camada confiável. Sem perda, igual ao número de READY/DATA/END recebidos (189 no exemplo); cada duplicata recebida (retransmissão cujo ACK se perdeu) gera mais um.
 - `retransmissions` = reenvios.
 - `lat_ms` = para cada comando próprio, ms (inteiro) entre o `multicast` e a entrega à aplicação na própria réplica.
 
-Linha do comparisonServer (formato fixo, uma por rodada):
+Linha do comparisonServer (formato fixo, uma por rodada). Exemplo ilustrativo de formato (os números não vêm de uma execução):
 
 ```
 Metric 4 (cost): ordering=total cmds=60 datagrams=1092 per_cmd=18.20 lat_p50_ms=85 lat_p95_ms=210 lat_max_ms=340
 ```
 
+Sobre os relatórios da rodada:
+
+- `ordering` = o valor comum de `stats.ordering`; `mixed` se os relatórios divergirem.
+- `cmds` = soma de `cmds_sent` de todos os peers.
 - `datagrams` = soma de `data_sent + acks_sent + retransmissions` de todos os peers.
-- Sem `stats`: `Metric 4 (cost): n/a (no stats in reports)`.
+- `per_cmd` = `datagrams / cmds`, com 2 casas: `"%.2f" % (datagrams / cmds)` do Python (arredondamento half-even sobre o valor em ponto flutuante).
+- `lat_p50_ms`, `lat_p95_ms` = percentis pelo método nearest-rank sobre a união de todos os `lat_ms` de todos os peers: com a lista ordenada `L`, `p(q) = L[ceil(q·len(L)) - 1]` (q = 0,50 e 0,95); `lat_max_ms` = maior valor de `L`. Lista vazia: 0 nos três.
+- Se QUALQUER relatório da rodada não tiver `stats`: `Metric 4 (cost): n/a (no stats in reports)`.
 - Nunca ERROR/WARNING.

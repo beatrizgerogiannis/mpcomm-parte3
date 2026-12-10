@@ -29,6 +29,30 @@ from total_order import LamportQueue
 END_MARKER = 'END'   # kind of the queue item that asks the sender thread for inner.end_round()
 
 
+def _is_int(x):
+  # bool is a subclass of int in Python, but True/False are not valid numbers here (as in transport.py)
+  return isinstance(x, int) and not isinstance(x, bool)
+
+
+def check_c5(kind, payload, n_peers):
+  # Raises ValueError if the integer fields of a CMD/TACK/TEND (C5) are invalid, before anything
+  # reaches the LamportQueue (a TEND with n="20" would break is_done(), for example). Other kinds
+  # are not checked here
+  if kind not in ('CMD', 'TACK', 'TEND'):
+    return
+  if not _is_int(payload.get('ts')):
+    raise ValueError('ts must be an integer')
+  if kind == 'CMD' and not _is_int(payload.get('k')):
+    raise ValueError('k must be an integer')
+  if kind == 'TEND' and not (_is_int(payload.get('n')) and payload['n'] >= 0):
+    raise ValueError('n must be an integer >= 0')
+  if kind == 'TACK':
+    of = payload.get('of')
+    if not (isinstance(of, list) and len(of) == 2 and _is_int(of[0]) and _is_int(of[1])
+            and 0 <= of[0] < n_peers):
+      raise ValueError('of must be [sender, ts] with 0 <= sender < N')
+
+
 class TotalOrderMulticast:
   # Interface used by the application (same as ReliableFifoMulticast):
   #   start(), start_round(number, my_id, peers), wait_all_ready(timeout), multicast(cmd) -> k,
@@ -173,6 +197,7 @@ class TotalOrderMulticast:
         return
       kind = payload.get('t') if isinstance(payload, dict) else None
       try:
+        check_c5(kind, payload, self.n_peers)
         if kind == 'CMD':
           ts = payload['ts']
           lq.observe(ts)   # before any stamp(): the TACK gets a larger ts than the CMD

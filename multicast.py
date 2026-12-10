@@ -31,7 +31,8 @@ RETRANS_CHECK_INTERVAL = 0.05  # seconds
 ROUND_TIMEOUT = float(os.environ.get('ROUND_TIMEOUT_S', 120))
 
 
-# State of one round, shared by the main thread and the receiver thread (guarded by roundLock)
+# State of one round, shared by the thread that sends (main thread in ORDERING=fifo, the sender
+# thread of TotalOrderMulticast in ORDERING=total) and the receiver thread (guarded by roundLock)
 class Round:
   def __init__(self, number, myself, n_peers, peerAddrs):
     self.number = number      # round number given by the application
@@ -51,7 +52,7 @@ class Round:
 
 
 class ReliableFifoMulticast:
-  # Interface used by the application (see CLAUDE.md, "Interface de entrega"):
+  # Interface used by the application (see docs/contratos.md, "Interface de entrega"):
   #   start(), start_round(number, my_id, peers), wait_all_ready(timeout), multicast(payload),
   #   end_round(), wait_complete(timeout), wait_acked(timeout), delivered_log(), stats(),
   #   describe_missing()
@@ -106,7 +107,9 @@ class ReliableFifoMulticast:
     return self._round().allReady.wait(timeout)
 
   def multicast(self, payload):
-    # Sends DATA with my next seq (0, 1, 2...) to every peer, myself included; returns the seq
+    # Sends DATA with my next seq (0, 1, 2...) to every peer, myself included; returns the seq.
+    # rnd.nextSeq has no lock: a single thread calls multicast()/end_round() (the main thread in
+    # ORDERING=fifo, the sender thread of TotalOrderMulticast, under its sendLock, in ORDERING=total)
     rnd = self._round()
     seq = rnd.nextSeq
     rnd.nextSeq += 1
@@ -188,8 +191,10 @@ class ReliableFifoMulticast:
       # Registered before sending, so that a fast ACK always finds it
       self.pending.add(pending_key(addr, msg), msgPack, time.monotonic())
     netsim.send(self.sendSocket, msgPack, (addr, PEER_UDP_PORT))
-    # Called only by the main thread, which is also the one that changes currentRound, so the
-    # message belongs to the current round. Not nested in pendingCond (lock order).
+    # Called by a single thread that never overlaps a change of currentRound: the main thread in
+    # ORDERING=fifo (which also calls start_round), or the sender thread of TotalOrderMulticast in
+    # ORDERING=total (under its sendLock, which start_round also holds), so the message belongs to
+    # the current round. Not nested in pendingCond (lock order).
     with self.roundLock:
       self.currentRound.dataSent += 1
 
