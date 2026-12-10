@@ -1,6 +1,7 @@
 import contextlib
 import io
 import os
+import queue
 import random
 import sys
 import threading
@@ -23,12 +24,15 @@ JUROS_A = {"op": "JUROS", "conta": "A", "bp": 100}
 WAIT = 5   # seconds; only reached if something is wrong
 
 
-def make_tom(n, on_deliver, sock):
-	# TotalOrderMulticast over a FIFO layer without real sockets: start() runs only the sender thread
+def make_tom(n, on_deliver, sock, outq=None):
+	# TotalOrderMulticast over a FIFO layer without real sockets: start() runs only the sender thread.
+	# outq: replaces the output queue (before the sender thread starts)
 	inner = ReliableFifoMulticast(n, None)
 	inner.sendSocket = sock
 	inner.start = lambda: None
 	tom = TotalOrderMulticast(n, on_deliver, inner=inner)
+	if outq is not None:
+		tom.outq = outq
 	tom.start()
 	return tom, MsgHandler(inner)
 
@@ -44,9 +48,12 @@ def wait_sent(tom):
 # ---------------------------------------------------------------------------------------------
 
 PEERS2 = [(0, '10.0.0.1'), (1, '10.0.0.2')]
+PEERS3 = [(0, '10.0.0.1'), (1, '10.0.0.2'), (2, '10.0.0.3')]
 
 
 class Base(unittest.TestCase):
+	PEERS = PEERS2   # group of the instance (I am peer 0)
+	OUTQ = None      # class of the output queue (None: the normal one)
 
 	def setUp(self):
 		self.delivered = []
@@ -56,13 +63,15 @@ class Base(unittest.TestCase):
 		redirect = contextlib.redirect_stdout(self.out)
 		redirect.__enter__()
 		self.addCleanup(redirect.__exit__, None, None, None)
-		self.tom, self.handler = make_tom(2, lambda s, k, c: self.delivered.append((s, k, c)), self.sock)
+		outq = self.OUTQ() if self.OUTQ is not None else None
+		self.tom, self.handler = make_tom(len(self.PEERS), lambda s, k, c: self.delivered.append((s, k, c)),
+										  self.sock, outq)
 		self.addCleanup(wait_sent, self.tom)   # runs first: the sender thread is idle after the test
-		self.tom.start_round(1, 0, PEERS2)
+		self.tom.start_round(1, 0, self.PEERS)
 
 	def receive(self, sender, seq, payload, rnd=1):
 		msg = ('DATA', rnd, sender, seq, payload)
-		self.handler.handleMessage(transport.decode(transport.encode(msg)), (PEERS2[sender][1], PEER_UDP_PORT))
+		self.handler.handleMessage(transport.decode(transport.encode(msg)), (self.PEERS[sender][1], PEER_UDP_PORT))
 
 	def sent_to_me(self):
 		# DATA/END this peer sent to itself (one copy of each multicast), in send order
@@ -179,12 +188,122 @@ class TestRoundChange(Base):
 		self.assertEqual([m for m in self.sent_to_me() if m[0] == 'DATA'], [])
 		self.assertIn("CMD of round 1 not sent", self.out.getvalue())
 
+	def test_start_round_waits_for_item_being_sent(self):
+		# The sender thread is inside inner.multicast() with a CMD of round 1: start_round must wait
+		# for it (sendLock), so the CMD still goes out in round 1
+		inSend, release = threading.Event(), threading.Event()
+		realMulticast = self.tom.inner.multicast
+
+		def blockedMulticast(payload):
+			inSend.set()
+			release.wait(WAIT)
+			return realMulticast(payload)
+
+		self.tom.inner.multicast = blockedMulticast
+		self.tom.multicast(DEP_A)
+		self.assertTrue(inSend.wait(WAIT))
+		t = threading.Thread(target=self.tom.start_round, args=(2, 0, PEERS2), daemon=True)
+		t.start()
+		t.join(0.2)
+		self.assertTrue(t.is_alive())               # waiting for the item being sent
+		self.assertEqual(self.tom.roundNumber, 1)
+		release.set()
+		t.join(WAIT)
+		self.assertFalse(t.is_alive())
+		self.assertEqual([m[:4] for m in self.sent_to_me() if m[0] == 'DATA'], [['DATA', 1, 0, 0]])
+
+
+class TestMalformed(Base):
+	# C5 fields with the wrong type or out of range are discarded before reaching the LamportQueue
+	PEERS = PEERS3
+
+	def test_bad_integer_fields_discarded(self):
+		bad = [{"t": "TEND", "ts": 1, "n": "20"},
+			   {"t": "TEND", "ts": 2, "n": -1},
+			   {"t": "TEND", "ts": True, "n": 0},
+			   {"t": "TACK", "ts": 3, "of": [1, "7"]},
+			   {"t": "TACK", "ts": 4, "of": [1]},
+			   {"t": "TACK", "ts": 5, "of": [9, 7]},
+			   {"t": "TACK", "ts": 6, "of": [True, 7]},
+			   {"t": "CMD", "ts": 7, "k": "0", "cmd": DEP_A},
+			   {"t": "CMD", "ts": 8.0, "k": 0, "cmd": DEP_A}]
+		for (seq, payload) in enumerate(bad):
+			self.receive(1, seq, payload)
+		lq = self.tom.lq
+		self.assertEqual((lq.tends, lq.acks, lq.cmds, lq.clock), ({}, {}, {}, 0))   # nothing reached it
+		self.assertEqual(self.out.getvalue().count("discarded malformed"), len(bad))
+		self.assertNotIn("ERROR", self.out.getvalue())
+		self.assertNotIn("WARNING", self.out.getvalue())
+		# Everything still works: describe, and valid TENDs after the bad ones complete the round
+		self.assertIn("TEND missing from [0, 1, 2]", self.tom.describe_missing())
+		self.assertFalse(lq.is_done())
+		self.receive(0, 0, {"t": "TEND", "ts": 1, "n": 0})
+		self.receive(1, len(bad), {"t": "TEND", "ts": 9, "n": 0})
+		self.receive(2, 0, {"t": "TEND", "ts": 1, "n": 0})
+		self.assertTrue(lq.is_done())
+		self.assertIn("delivered 0/0", self.tom.describe_missing())
+
+
+class RecordingQueue(queue.Queue):
+	# Output queue that records the ts of the C5 messages in the order the sender thread takes them.
+	# put() sleeps a random time first: if stamp() and the put were not atomic, another thread could
+	# stamp a larger ts and put it ahead in the meantime
+	def __init__(self):
+		queue.Queue.__init__(self)
+		self.rng = random.Random(0)
+		self.taken = []
+
+	def put(self, item, *args, **kwargs):
+		time.sleep(self.rng.uniform(0, 0.001))
+		queue.Queue.put(self, item, *args, **kwargs)
+
+	def get(self, *args, **kwargs):
+		item = queue.Queue.get(self, *args, **kwargs)
+		if item[2] is not None:   # END_MARKER has no payload
+			self.taken.append(item[2]['ts'])
+		return item
+
+
+class TestQueueOrder(Base):
+	OUTQ = RecordingQueue
+
+	def test_ts_leave_the_queue_in_increasing_order(self):
+		# CMDs from the main thread and TACKs from the receiver thread at the same time
+		M = 150
+		lq = self.tom.lq
+		realStamp, rng = lq.stamp, random.Random(1)
+
+		def slowStamp():
+			# Widens the window if stamp() were called outside the lock that guards the put
+			ts = realStamp()
+			time.sleep(rng.uniform(0, 0.0005))
+			return ts
+
+		lq.stamp = slowStamp
+
+		def sendCmds():
+			for _ in range(M):
+				self.tom.multicast(DEP_A)
+
+		def receiveCmds():
+			for seq in range(M):
+				self.receive(1, seq, {"t": "CMD", "ts": seq + 1, "k": seq, "cmd": JUROS_A})
+
+		threads = [threading.Thread(target=f, daemon=True) for f in (sendCmds, receiveCmds)]
+		for t in threads:
+			t.start()
+		for t in threads:
+			t.join(WAIT * 4)
+		self.assertTrue(wait_sent(self.tom))
+		taken = self.tom.outq.taken
+		self.assertEqual(len(taken), 2 * M)   # M CMDs + M TACKs
+		self.assertEqual(taken, sorted(set(taken)), 'ts out of order in the output queue')
+
 
 # ---------------------------------------------------------------------------------------------
 # Three instances on an in-memory network: random delay per message, FIFO per channel
 # ---------------------------------------------------------------------------------------------
 
-PEERS3 = [(0, '10.0.0.1'), (1, '10.0.0.2'), (2, '10.0.0.3')]
 MAX_DELAY = 0.004   # seconds
 
 
