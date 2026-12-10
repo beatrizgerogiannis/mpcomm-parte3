@@ -716,3 +716,17 @@ A pendência é guardada com o IP registrado do destino (lista da rodada). Na nu
 - `reliability.key_from_ack` não mudou de comportamento; só o comentário diz que `dest` é o IP registrado do acker.
 - `tests/test_multicast.py`: ACK vindo de um IP de origem diferente do registrado fecha a pendência; ACK de uma mensagem recebida de outro IP vai para o IP registrado do remetente. O ajudante `ack_all` usa o ID real de cada destino.
 - Critério: `AUTO_ROUNDS=20,20 scripts/run_scenario.sh "delay 20ms 10ms loss 10%"` saiu com código 0, sem `giving up` (`docs/evidencias/parte2-ack-id.txt`).
+
+## Parte 3 — #2 total_order.py: lógica pura do multicast totalmente ordenado de Lamport
+
+### O que era
+A camada de entrega só garantia FIFO por remetente (`multicast.py`). A ordem entre remetentes diferentes ficava livre, e réplicas que recebiam os comandos em ordens diferentes divergiam (Métrica 3 `DIVERGENT`).
+
+### Por que era problema
+Para as réplicas ficarem consistentes, todas precisam aplicar os comandos na mesma ordem. A lógica de Lamport (relógio, fila e confirmações) é sutil e precisava ser testada isolada da rede, como `reliability.py` na Parte 1.
+
+### O que mudou
+- `total_order.py` (novo): classe `LamportQueue(n_peers, my_id)`, sem sockets, threads nem `time`. Relógio (`stamp`, `observe`), fila ordenada por `(ts, remetente)`, confirmação implícita do remetente, TACK aceito antes do CMD, TEND, descarte e contagem de duplicatas, `pop_deliverable` (entrega o início da fila só com confirmação dos N), `tacks_due`, `all_tends`, `is_done` e `describe` (resumo para timeout). Mensagens no formato do C5.
+- `tests/test_total_order.py` (novo): regra de Lamport, desempate por ID, N confirmações, TACK antes do CMD, bloqueio no início da fila, duplicatas, cenário do livro (depósito × juros com ordens opostas nas réplicas, mesmo saldo final) e simulação de 3 processos com canais FIFO e entrega aleatória em 200 sementes (todas as réplicas entregam os 15 CMDs na mesma ordem `(ts, remetente)`).
+- A simulação falha se o desempate por ID for trocado pela ordem de chegada ou se a entrega exigir menos que N confirmações (verificado alterando essas linhas numa cópia: 186 e 162 das 200 sementes com réplicas divergentes).
+- A integração com a rede (`TotalOrderMulticast`, `ORDERING`) fica para a issue #3; nenhum arquivo existente mudou de comportamento.
