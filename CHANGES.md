@@ -789,3 +789,15 @@ Sem a camada, as réplicas continuavam recebendo os comandos de remetentes difer
 - `multicast.py`: só comentários. Quem chama `multicast`/`end_round`/`sendReliable` é uma única thread (a principal em `fifo`, a thread de envio da `TotalOrderMulticast` sob `sendLock` em `total`), e a referência aponta para `docs/contratos.md`.
 - `.gitignore`: `logfile*.json`.
 - `total_order.py`, `reliability.py`, `transport.py`, `bank.py`, `workload.py`, `comparisonServer.py`, `docker-compose.yml` e `scripts/` não mudaram.
+
+## Parte 3 — #4 Métrica 4: custo por rodada no comparisonServer
+
+`comparisonServer.py`: `cost_summary(reports)` e `print_cost(reports)` imprimem, a cada rodada e depois da Métrica 3, a linha fixa `Metric 4 (cost): ordering=... cmds=... datagrams=... per_cmd=... lat_p50_ms=... lat_p95_ms=... lat_max_ms=...` do C6 (somas dos `stats` dos relatórios, `per_cmd` com `"%.2f"`, percentis nearest-rank sobre a união dos `lat_ms`, `ordering` comum ou `mixed`). Relatório sem `stats` imprime `Metric 4 (cost): n/a (no stats in reports)`, nunca ERROR/WARNING. Testes em `tests/test_cost.py` (novo). Commit `1bd0899`.
+
+## Parte 3 — #5 ORDERING nos scripts e matriz de experimentos
+
+`ORDERING` (padrão `fifo`) passa a ser repassado aos peers pelo `docker-compose.yml`, `scripts/run_scenario.sh`, `scripts/run_servers.sh` e `scripts/run_peer.sh`; o cabeçalho e a linha `command:` do `run_scenario.sh` mostram o `ORDERING`, e a saída inclui `Metric 4` e `Ordering:`. A imagem passa a se chamar `mpcomm-parte3`, e o `run_peer.sh` a constrói (antes parava se a imagem não existisse). `scripts/run_experiments.sh` (novo) roda os 3 cenários com `fifo` e `total`, `N_PEERS=3` e a mesma semente; aborta com a árvore suja, grava em `/tmp` e só move para `docs/evidencias/parte3/` no fim. Commit `023950b`.
+
+## Parte 3 — #6 diagramas
+
+`docs/diagramas.md` (novo), em mermaid: camadas do peer com `ORDERING=fifo|total`, diagrama de sequência da divergência FIFO da Parte 2 e diagrama de sequência da ordem total de Lamport, os dois com N=3 e o exemplo depósito × juros. Só documentação. Commit `fc7cbd5`.
