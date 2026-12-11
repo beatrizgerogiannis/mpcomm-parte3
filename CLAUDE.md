@@ -87,12 +87,14 @@ Com `ORDERING=total`, `DIVERGENT` na Métrica 3 é falha do critério (mas a sa�
 - [x] #2 `total_order.py`
 - [x] #3 `TotalOrderMulticast` — 3a custo C6; 3b camada `ORDERING=total` (branch `issue-3b-total-order-layer`)
 - [x] #4 Métrica 4 (Matheus)
-- [x] #5 `ORDERING` em compose/scripts + `run_experiments.sh` (Geovanne)
-- [x] #6 diagramas (Geovanne)
+- [x] #5 `ORDERING` em compose/scripts + `run_experiments.sh` (Matheus)
+- [x] #6 diagramas (Matheus)
 - [x] #7 evidências locais (Beatriz)
-- [ ] #8 nuvem (Matheus)
-- [ ] #9 README (Beatriz) — em andamento (branch `issue-9-readme`)
+- [x] #8 nuvem (Beatriz)
+- [x] #9 README (Beatriz, prints do Geovanne)
 - ~~#10 vídeo (todos)~~ — cancelado (o professor informou em 11/12 que não há vídeo)
-- [ ] #11 checklist (Beatriz)
+- [x] #11 checklist (Beatriz)
+
+Estado geral: Parte 3 entregue.
 
 Adiados da Parte 2: ID estável no GroupMngr; modo interativo esperar os N peers.
