@@ -427,11 +427,32 @@ SERVER_ADDR=<endereço-dos-servidores> GROUPMNGR_ADDR=<endereço-dos-servidores>
 
 ## Demonstração na nuvem
 
-PENDENTE_NUVEM
+A comparação FIFO × total também rodou em 4 VMs t3.micro da AWS Learner Lab, em 2026-12-11, com o código do commit `e661759`: uma VM por processo, `docker run --network host` e **sem NETEM**, de modo que o atraso é o da rede real entre us-east-1 e us-west-2. Variáveis: `N_PEERS=3`, `WORKLOAD_SEED=42` e, nos peers, `PEER_IP_MODE=public`. Os comandos exatos e as saídas do comparisonServer e dos 3 peers estão em [docs/evidencias/parte3-nuvem.txt](docs/evidencias/parte3-nuvem.txt).
 
-![Instâncias EC2 em us-east-1 e us-west-2](docs/img/07-nuvem-instancias.png)
+| VM | Região | IP público | Papel |
+|---|---|---|---|
+| mpcomm-server | us-east-1 | 100.26.139.68 | GroupMngr + comparisonServer |
+| peer-east-2 | us-east-1 | 54.163.16.69 | peer 0 |
+| peer-east-1 | us-east-1 | 13.222.171.197 | peer 1 |
+| peer-west-1 | us-west-2 | 34.219.227.181 | peer 2 |
 
-*Figura 7 — instâncias EC2 da demonstração, em us-east-1 e us-west-2.*
+O ID de cada peer é a posição dele na linha `List of Peers` do comparisonServer.
+
+| Execução | `ORDERING` | Carga | Rodadas × cmds/peer | Métrica 3 | Found N unordered (por rodada) | Balance diff (por rodada) | per_cmd (por rodada) | lat_p50_ms (por rodada) |
+|---|---|---|---|---|---|---|---|---|
+| 1 | total | `tanenbaum` | 5 × 1 | 5 `CONSISTENT` | 0, 0, 0, 0, 0 | `A=0 B=0` em todas | 37.00 em todas | 62 em todas |
+| 2 | total | `random` | 2 × 20 | 2 `CONSISTENT` | 0, 0 | `A=0 B=0`, `A=0 B=0` | 18.95, 18.93 | 60, 60 |
+| 3 | fifo | `random` | 2 × 20 | 2 `DIVERGENT` | 57, 51 | `A=5020 B=908`, `A=32 B=3148` | 6.65, 6.65 | 0, 0 |
+
+Com o atraso real entre as regiões e a mesma semente, a ordem total terminou `CONSISTENT` em **7 de 7** rodadas, com `Found 0 unordered message rounds` em todas, e a FIFO terminou `DIVERGENT` em **2 de 2**. Na ordem total, a mediana de 60–62 ms é o atraso real da rede: o próprio comando só é aplicado depois do TACK de um peer da outra região, ou seja, depois de cerca de uma ida e volta entre us-east-1 e us-west-2 (no Docker local esse atraso vinha do NETEM); na FIFO, que não espera ninguém, a mediana ficou em 0. O `data sent` de cada peer bateu com as fórmulas do C6 em todas as linhas `Round N finished`: 18 = 3·(3·1+3) na Execução 1, 189 = 3·(3·20+3) na Execução 2 e 66 = 3·(20+2) na Execução 3.
+
+![Instâncias EC2 em us-east-1: mpcomm-server, peer-east-1 e peer-east-2](docs/img/07-nuvem-instancias.png)
+
+*Figura 7 — us-east-1: `mpcomm-server` (GroupMngr + comparisonServer), `peer-east-1` e `peer-east-2` em execução.*
+
+![Instâncias EC2 em us-west-2: peer-west-1](docs/img/07b-nuvem-instancias.png)
+
+*Figura 8 — us-west-2: `peer-west-1` em execução; a `peer-west-2`, parada, não foi usada.*
 
 ## Notas de medição
 

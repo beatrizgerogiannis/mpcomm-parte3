@@ -1,0 +1,218 @@
+=== Demonstração na nuvem da Parte 3 (AWS Learner Lab), 2026-12-11 ~17:10-17:25 (UTC-3) ===
+código: commit e661759 (main), clonado nas 4 VMs; imagem mpcomm-parte3 construída em cada VM pelos scripts
+topologia: 4 VMs t3.micro Amazon Linux 2023, docker run --network host, sem NETEM (o atraso é o real entre as regiões)
+  servidor (GroupMngr + comparisonServer): mpcomm-server, us-east-1 (us-east-1b), IP público 100.26.139.68
+  peer 0: peer-east-2, us-east-1 (us-east-1b), IP público 54.163.16.69   (i-08720003afc444dde)
+  peer 1: peer-east-1, us-east-1 (us-east-1b), IP público 13.222.171.197 (i-0b097c7c0abdeb24f)
+  peer 2: peer-west-1, us-west-2 (us-west-2b), IP público 34.219.227.181 (i-044f883b8124c2c98)
+  (o ID do peer é a posição na linha "List of Peers"; zonas e nomes conforme docs/img/07-nuvem-instancias.png
+   e docs/img/07b-nuvem-instancias.png; a VM peer-west-2 aparece parada no print e não foi usada)
+variáveis comuns: N_PEERS=3 WORKLOAD_SEED=42; nos peers também PEER_IP_MODE=public; muda só ORDERING, WORKLOAD e AUTO_ROUNDS
+saída abaixo, filtrada com (comandos registrados no terminal da Execução 1; as Execuções 2 e 3 têm as mesmas linhas):
+  servidor: docker logs mpcomm-comparison 2>&1 | grep -E "AUTO_ROUNDS|List of Peers|Metric|Peer log|All peers|Found|CONSISTENT|DIVERGENT|Balance diff|Commands with"
+  peers:    docker logs mpcomm-peer 2>&1 | grep -E "Ordering:|finished"
+removidas só as linhas de prompt do shell ("[ec2-user@...]$"); números sem edição
+
+##### Execução 1: ORDERING=total WORKLOAD=tanenbaum AUTO_ROUNDS=1,1,1,1,1
+servidor: export SERVER_ADDR=100.26.139.68 GROUPMNGR_ADDR=100.26.139.68 N_PEERS=3 WORKLOAD=tanenbaum WORKLOAD_SEED=42 ORDERING=total AUTO_ROUNDS=1,1,1,1,1; sh scripts/run_servers.sh
+peers:    export SERVER_ADDR=100.26.139.68 GROUPMNGR_ADDR=100.26.139.68 N_PEERS=3 WORKLOAD=tanenbaum WORKLOAD_SEED=42 ORDERING=total PEER_IP_MODE=public; sh scripts/run_peer.sh
+
+--- servidor: docker logs mpcomm-comparison (filtrado) ---
+AUTO_ROUNDS: next round with 1 messages per peer
+List of Peers:  ['54.163.16.69', '13.222.171.197', '34.219.227.181']
+=== Metric 1: FIFO and Completeness Check (Per-Sender Order) ===
+  Peer log 0: OK
+  Peer log 1: OK
+  Peer log 2: OK
+  All peers delivered every message (0..0) without loss, duplicates, or FIFO violations.
+=== Metric 2: Total Order Check (Global Interleaving) ===
+  Found 0 unordered message rounds
+=== Metric 3: Replica consistency ===
+  CONSISTENT
+  Balance diff: A=0 B=0
+  Commands with different results: 0
+Metric 4 (cost): ordering=total cmds=3 datagrams=111 per_cmd=37.00 lat_p50_ms=62 lat_p95_ms=62 lat_max_ms=62
+AUTO_ROUNDS: next round with 1 messages per peer
+List of Peers:  ['54.163.16.69', '13.222.171.197', '34.219.227.181']
+=== Metric 1: FIFO and Completeness Check (Per-Sender Order) ===
+  Peer log 0: OK
+  Peer log 1: OK
+  Peer log 2: OK
+  All peers delivered every message (0..0) without loss, duplicates, or FIFO violations.
+=== Metric 2: Total Order Check (Global Interleaving) ===
+  Found 0 unordered message rounds
+=== Metric 3: Replica consistency ===
+  CONSISTENT
+  Balance diff: A=0 B=0
+  Commands with different results: 0
+Metric 4 (cost): ordering=total cmds=3 datagrams=111 per_cmd=37.00 lat_p50_ms=62 lat_p95_ms=63 lat_max_ms=63
+AUTO_ROUNDS: next round with 1 messages per peer
+List of Peers:  ['54.163.16.69', '13.222.171.197', '34.219.227.181']
+=== Metric 1: FIFO and Completeness Check (Per-Sender Order) ===
+  Peer log 0: OK
+  Peer log 1: OK
+  Peer log 2: OK
+  All peers delivered every message (0..0) without loss, duplicates, or FIFO violations.
+=== Metric 2: Total Order Check (Global Interleaving) ===
+  Found 0 unordered message rounds
+=== Metric 3: Replica consistency ===
+  CONSISTENT
+  Balance diff: A=0 B=0
+  Commands with different results: 0
+Metric 4 (cost): ordering=total cmds=3 datagrams=111 per_cmd=37.00 lat_p50_ms=62 lat_p95_ms=62 lat_max_ms=62
+AUTO_ROUNDS: next round with 1 messages per peer
+List of Peers:  ['54.163.16.69', '13.222.171.197', '34.219.227.181']
+=== Metric 1: FIFO and Completeness Check (Per-Sender Order) ===
+  Peer log 0: OK
+  Peer log 1: OK
+  Peer log 2: OK
+  All peers delivered every message (0..0) without loss, duplicates, or FIFO violations.
+=== Metric 2: Total Order Check (Global Interleaving) ===
+  Found 0 unordered message rounds
+=== Metric 3: Replica consistency ===
+  CONSISTENT
+  Balance diff: A=0 B=0
+  Commands with different results: 0
+Metric 4 (cost): ordering=total cmds=3 datagrams=111 per_cmd=37.00 lat_p50_ms=62 lat_p95_ms=62 lat_max_ms=62
+AUTO_ROUNDS: next round with 1 messages per peer
+List of Peers:  ['54.163.16.69', '13.222.171.197', '34.219.227.181']
+=== Metric 1: FIFO and Completeness Check (Per-Sender Order) ===
+  Peer log 0: OK
+  Peer log 1: OK
+  Peer log 2: OK
+  All peers delivered every message (0..0) without loss, duplicates, or FIFO violations.
+=== Metric 2: Total Order Check (Global Interleaving) ===
+  Found 0 unordered message rounds
+=== Metric 3: Replica consistency ===
+  CONSISTENT
+  Balance diff: A=0 B=0
+  Commands with different results: 0
+Metric 4 (cost): ordering=total cmds=3 datagrams=111 per_cmd=37.00 lat_p50_ms=62 lat_p95_ms=63 lat_max_ms=63
+AUTO_ROUNDS: all rounds done. Exiting.
+
+--- peers: docker logs mpcomm-peer (filtrado) ---
+i-08720003afc444dde (peer-east-2)
+Ordering: total
+Round 1 finished: 3 messages delivered, 18 data sent, 18 acks sent, 2 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 2 finished: 3 messages delivered, 18 data sent, 18 acks sent, 2 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 3 finished: 3 messages delivered, 18 data sent, 18 acks sent, 2 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 4 finished: 3 messages delivered, 18 data sent, 18 acks sent, 2 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 5 finished: 3 messages delivered, 18 data sent, 18 acks sent, 2 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+
+i-0b097c7c0abdeb24f (peer-east-1)
+Ordering: total
+Round 1 finished: 3 messages delivered, 18 data sent, 18 acks sent, 1 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 2 finished: 3 messages delivered, 18 data sent, 18 acks sent, 1 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 3 finished: 3 messages delivered, 18 data sent, 18 acks sent, 1 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 4 finished: 3 messages delivered, 18 data sent, 18 acks sent, 1 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 5 finished: 3 messages delivered, 18 data sent, 18 acks sent, 1 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+
+i-044f883b8124c2c98 (peer-west-1)
+Ordering: total
+Round 1 finished: 3 messages delivered, 18 data sent, 18 acks sent, 0 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 2 finished: 3 messages delivered, 18 data sent, 18 acks sent, 0 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 3 finished: 3 messages delivered, 18 data sent, 18 acks sent, 0 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 4 finished: 3 messages delivered, 18 data sent, 18 acks sent, 0 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 5 finished: 3 messages delivered, 18 data sent, 18 acks sent, 0 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+
+##### Execução 2: ORDERING=total WORKLOAD=random AUTO_ROUNDS=20,20
+servidor: export SERVER_ADDR=100.26.139.68 GROUPMNGR_ADDR=100.26.139.68 N_PEERS=3 WORKLOAD=random WORKLOAD_SEED=42 ORDERING=total AUTO_ROUNDS=20,20; sh scripts/run_servers.sh
+peers:    export SERVER_ADDR=100.26.139.68 GROUPMNGR_ADDR=100.26.139.68 N_PEERS=3 WORKLOAD=random WORKLOAD_SEED=42 ORDERING=total PEER_IP_MODE=public; sh scripts/run_peer.sh
+
+--- servidor: docker logs mpcomm-comparison (filtrado) ---
+AUTO_ROUNDS: next round with 20 messages per peer
+List of Peers:  ['54.163.16.69', '13.222.171.197', '34.219.227.181']
+=== Metric 1: FIFO and Completeness Check (Per-Sender Order) ===
+  Peer log 0: OK
+  Peer log 1: OK
+  Peer log 2: OK
+  All peers delivered every message (0..19) without loss, duplicates, or FIFO violations.
+=== Metric 2: Total Order Check (Global Interleaving) ===
+  Found 0 unordered message rounds
+=== Metric 3: Replica consistency ===
+  CONSISTENT
+  Balance diff: A=0 B=0
+  Commands with different results: 0
+Metric 4 (cost): ordering=total cmds=60 datagrams=1137 per_cmd=18.95 lat_p50_ms=60 lat_p95_ms=63 lat_max_ms=63
+AUTO_ROUNDS: next round with 20 messages per peer
+List of Peers:  ['54.163.16.69', '13.222.171.197', '34.219.227.181']
+=== Metric 1: FIFO and Completeness Check (Per-Sender Order) ===
+  Peer log 0: OK
+  Peer log 1: OK
+  Peer log 2: OK
+  All peers delivered every message (0..19) without loss, duplicates, or FIFO violations.
+=== Metric 2: Total Order Check (Global Interleaving) ===
+  Found 0 unordered message rounds
+=== Metric 3: Replica consistency ===
+  CONSISTENT
+  Balance diff: A=0 B=0
+  Commands with different results: 0
+Metric 4 (cost): ordering=total cmds=60 datagrams=1136 per_cmd=18.93 lat_p50_ms=60 lat_p95_ms=60 lat_max_ms=61
+AUTO_ROUNDS: all rounds done. Exiting.
+
+--- peers: docker logs mpcomm-peer (filtrado) ---
+i-08720003afc444dde (peer-east-2)
+Ordering: total
+Round 1 finished: 60 messages delivered, 189 data sent, 189 acks sent, 2 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 2 finished: 60 messages delivered, 189 data sent, 189 acks sent, 1 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+
+i-0b097c7c0abdeb24f (peer-east-1)
+Ordering: total
+Round 1 finished: 60 messages delivered, 189 data sent, 189 acks sent, 1 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 2 finished: 60 messages delivered, 189 data sent, 189 acks sent, 1 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+
+i-044f883b8124c2c98 (peer-west-1)
+Ordering: total
+Round 1 finished: 60 messages delivered, 189 data sent, 189 acks sent, 0 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 2 finished: 60 messages delivered, 189 data sent, 189 acks sent, 0 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+
+##### Execução 3: ORDERING=fifo WORKLOAD=random AUTO_ROUNDS=20,20
+servidor: export SERVER_ADDR=100.26.139.68 GROUPMNGR_ADDR=100.26.139.68 N_PEERS=3 WORKLOAD=random WORKLOAD_SEED=42 ORDERING=fifo AUTO_ROUNDS=20,20; sh scripts/run_servers.sh
+peers:    export SERVER_ADDR=100.26.139.68 GROUPMNGR_ADDR=100.26.139.68 N_PEERS=3 WORKLOAD=random WORKLOAD_SEED=42 ORDERING=fifo PEER_IP_MODE=public; sh scripts/run_peer.sh
+
+--- servidor: docker logs mpcomm-comparison (filtrado) ---
+AUTO_ROUNDS: next round with 20 messages per peer
+List of Peers:  ['54.163.16.69', '13.222.171.197', '34.219.227.181']
+=== Metric 1: FIFO and Completeness Check (Per-Sender Order) ===
+  Peer log 0: OK
+  Peer log 1: OK
+  Peer log 2: OK
+  All peers delivered every message (0..19) without loss, duplicates, or FIFO violations.
+=== Metric 2: Total Order Check (Global Interleaving) ===
+  Found 57 unordered message rounds
+=== Metric 3: Replica consistency ===
+  DIVERGENT
+  Balance diff: A=5020 B=908
+  Commands with different results: 2
+Metric 4 (cost): ordering=fifo cmds=60 datagrams=399 per_cmd=6.65 lat_p50_ms=0 lat_p95_ms=0 lat_max_ms=0
+AUTO_ROUNDS: next round with 20 messages per peer
+List of Peers:  ['54.163.16.69', '13.222.171.197', '34.219.227.181']
+=== Metric 1: FIFO and Completeness Check (Per-Sender Order) ===
+  Peer log 0: OK
+  Peer log 1: OK
+  Peer log 2: OK
+  All peers delivered every message (0..19) without loss, duplicates, or FIFO violations.
+=== Metric 2: Total Order Check (Global Interleaving) ===
+  Found 51 unordered message rounds
+=== Metric 3: Replica consistency ===
+  DIVERGENT
+  Balance diff: A=32 B=3148
+  Commands with different results: 0
+Metric 4 (cost): ordering=fifo cmds=60 datagrams=399 per_cmd=6.65 lat_p50_ms=0 lat_p95_ms=0 lat_max_ms=0
+AUTO_ROUNDS: all rounds done. Exiting.
+
+--- peers: docker logs mpcomm-peer (filtrado) ---
+i-08720003afc444dde (peer-east-2)
+Ordering: fifo
+Round 1 finished: 60 messages delivered, 66 data sent, 66 acks sent, 2 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 2 finished: 60 messages delivered, 66 data sent, 66 acks sent, 2 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+
+i-0b097c7c0abdeb24f (peer-east-1)
+Ordering: fifo
+Round 1 finished: 60 messages delivered, 66 data sent, 66 acks sent, 1 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 2 finished: 60 messages delivered, 66 data sent, 66 acks sent, 1 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+
+i-044f883b8124c2c98 (peer-west-1)
+Ordering: fifo
+Round 1 finished: 60 messages delivered, 66 data sent, 66 acks sent, 0 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
+Round 2 finished: 60 messages delivered, 66 data sent, 66 acks sent, 0 retransmissions, 0 duplicates discarded, 0 gaps detected, 0 held back
