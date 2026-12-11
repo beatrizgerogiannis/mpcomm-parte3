@@ -1,7 +1,7 @@
 # MPComm — Parte 3: ordem total com relógios de Lamport
 
 Trabalho de Sistemas Distribuídos (UFG), terceira e última parte. Partindo do banco replicado da Parte 2, que usa multicast confiável com ordem FIFO por remetente, esta parte acrescenta uma camada de **ordem total**: o multicast totalmente ordenado com relógios de Lamport (Tanenbaum & van Steen, Cap. 5), entre a aplicação e a camada FIFO.
-A camada FIFO, o banco e o gerador de carga não mudaram. A variável `ORDERING=fifo|total` escolhe a camada de entrega, e assim o mesmo experimento roda com as duas.
+A camada FIFO só ganhou contadores de custo (C6); o banco e o gerador de carga não mudaram. A variável `ORDERING=fifo|total` escolhe a camada de entrega, e assim o mesmo experimento roda com as duas.
 Com a mesma semente e a mesma rede, só trocando `ORDERING`, as réplicas que divergiam passam a terminar iguais em todas as rodadas medidas. O preço é pago em datagramas por comando e no tempo de espera pelas confirmações.
 
 Resultado principal (Métrica 3 do comparisonServer, `N_PEERS=3`, `WORKLOAD_SEED=42`, commit `4b1cef1`; detalhes em [Considerações sobre garantia de consistência](#considerações-sobre-garantia-de-consistência)):
@@ -265,7 +265,7 @@ O banco é uma **máquina de estados replicada**: toda réplica começa a rodada
 
 A camada FIFO confiável da Parte 2 já garantia **os mesmos comandos** em toda réplica (sem perda nem duplicata). Faltava **a mesma ordem**. O multicast totalmente ordenado garante exatamente isso ([Por que é correto](#por-que-é-correto)), e essa ordem única respeita a ordem de envio de cada peer. Para as operações que passam pelo multicast, o resultado é **consistência sequencial** (Tanenbaum & van Steen, Cap. 7): tudo se passa como se as operações de todos os peers fossem executadas numa única sequência, igual para todas as réplicas, em que as operações de cada peer aparecem na ordem em que ele as emitiu.
 
-Não é uma garantia probabilística. A FIFO também pode terminar consistente, quando a rede entrega na ordem certa ou os comandos trocados comutam, mas a ordem total termina consistente porque a regra de entrega não deixa outra possibilidade.
+Não é uma garantia probabilística: sob as hipóteses de [O que a garantia não cobre](#o-que-a-garantia-não-cobre) (canais FIFO confiáveis e nenhum peer parado), a ordem total termina consistente porque a regra de entrega não deixa outra possibilidade. A FIFO também pode terminar consistente, quando a rede entrega na ordem certa ou os comandos trocados comutam.
 
 ### A evidência
 
@@ -276,6 +276,13 @@ Experimento: [scripts/run_experiments.sh](scripts/run_experiments.sh) no commit 
 | sem-netem | vazio | `random` | `20,20,20` | [fifo](docs/evidencias/parte3/parte3-fifo-sem-netem.txt), [total](docs/evidencias/parte3/parte3-total-sem-netem.txt) |
 | netem | `delay 50ms 40ms loss 5%` | `random` | `20,20,20` | [fifo](docs/evidencias/parte3/parte3-fifo-netem.txt), [total](docs/evidencias/parte3/parte3-total-netem.txt) |
 | tanenbaum | `delay 50ms 40ms` | `tanenbaum` | `1,1,1,1,1` | [fifo](docs/evidencias/parte3/parte3-fifo-tanenbaum.txt), [total](docs/evidencias/parte3/parte3-total-tanenbaum.txt) |
+
+**As métricas do comparisonServer**, calculadas a cada rodada sobre os relatórios das réplicas:
+
+- **Métrica 1** (FIFO e completude): cada réplica entregou todos os comandos de cada remetente, uma vez e na ordem de envio (`Peer log i: OK`).
+- **Métrica 2** (ordem global): número de posições do log em que alguma réplica difere do peer 0 (`Found N unordered message rounds`). O `run_scenario.sh` não imprime o cabeçalho desta métrica, então a linha aparece logo depois da Métrica 1.
+- **Métrica 3** (consistência): `CONSISTENT` se todas as réplicas têm o mesmo `hash` de saldos e nenhum comando teve resultado diferente (`OK` numa réplica, `RECUSADO` noutra). `Balance diff` é, por conta, o maior saldo menos o menor, em centavos.
+- **Métrica 4** (custo, contrato C6): datagramas por comando e latência entre o `multicast` e a entrega na própria réplica.
 
 **Tabela de consistência (Métrica 3)** e posições fora de ordem em relação ao peer 0 ("Found N unordered", a Métrica 2):
 
@@ -292,7 +299,7 @@ O mesmo cenário do livro, nas duas camadas:
 
 ![run_scenario com ORDERING=fifo e carga tanenbaum: Métrica 3 DIVERGENT](docs/img/02-fifo-tanenbaum-divergent.png)
 
-*Figura 2 — `ORDERING=fifo`, carga `tanenbaum`, `delay 50ms 40ms`: Métrica 1 OK e Métrica 3 `DIVERGENT` (`Balance diff: A=100 B=0`).*
+*Figura 2 — `ORDERING=fifo`, carga `tanenbaum`, `delay 50ms 40ms` (execução de ilustração, fora de `docs/evidencias/`): Métrica 1 OK em todas as rodadas; Métrica 3 `DIVERGENT` (`Balance diff: A=100 B=0`) em 4 das 5 rodadas e `CONSISTENT` na 4ª, quando a rede entregou `DEPOSITAR A` e `JUROS A` na mesma ordem nas 3 réplicas: consistência por acaso, não por garantia.*
 
 ![run_scenario com ORDERING=total e carga tanenbaum: Métrica 3 CONSISTENT](docs/img/03-total-tanenbaum-consistent.png)
 
@@ -334,9 +341,9 @@ Na FIFO cada comando vira N datagramas de DATA; na ordem total vira N (o CMD) ma
 
 ![run_scenario com ORDERING=total, delay 50ms 40ms loss 5%: CONSISTENT e Métrica 4](docs/img/04-total-netem-metric4.png)
 
-*Figura 4 — `ORDERING=total` com `delay 50ms 40ms loss 5%`: Métrica 3 `CONSISTENT` e a linha `Metric 4 (cost)` de cada rodada.*
+*Figura 4 — `ORDERING=total` com `delay 50ms 40ms loss 5%` (execução de ilustração, fora de `docs/evidencias/`; por isso os números diferem da tabela acima): Métrica 3 `CONSISTENT` e a linha `Metric 4 (cost)` de cada rodada.*
 
-**Outras abordagens** (não implementadas aqui; comparação qualitativa com o Cap. 5 e o Cap. 7):
+**Outras abordagens** (não implementadas aqui; comparação qualitativa):
 
 - **Sequenciador central**: cada comando custa o comando mais um número de ordem difundido pelo sequenciador, ou seja, as mensagens crescem com N e não com N². A entrega espera só o sequenciador, não todos os peers. Em troca, o sequenciador é um ponto único de falha e um gargalo, e substituí-lo exige um algoritmo de eleição.
 - **ISIS**: também da ordem de N mensagens por comando, sem processo especial, mas com três etapas por comando (envio, propostas e decisão), o que aumenta a latência, e com a mesma dependência de todos os peers responderem.
@@ -349,6 +356,7 @@ Na FIFO cada comando vira N datagramas de DATA; na ordem total vira N (o CMD) ma
 - **ID pela posição na lista do GroupMngr.** O desempate usa o ID do peer, que é a posição dele na lista do GroupMngr; se a lista mudar de ordem entre rodadas, o mesmo processo pode receber outro ID. Um ID estável continua pendente desde a Parte 2.
 - **Sem autenticação.** Quem alcançar a porta UDP 6789 pode forjar CMD, TACK ou TEND, e um TACK forjado pode liberar a entrega antes da hora. O JSON validado impede execução de código, não mensagens falsas.
 - **Leituras.** A consulta de saldo é leitura local da réplica e não passa pelo multicast, então pode ver um estado que ainda não tem os comandos mais recentes. A consistência sequencial vale para as operações enviadas por multicast.
+- **Desistência da camada confiável.** A camada FIFO desiste de um datagrama depois de `MAX_RETRIES` (100) retransmissões. Pela leitura do código, a réplica que não o recebeu para de entregar, sem nunca violar a ordem, e a rodada termina por timeout.
 
 ## Como verificamos que os testes testam
 
@@ -376,7 +384,7 @@ Os números são do histórico do projeto, registrados no [CHANGES.md](CHANGES.m
 
 ## Como rodar
 
-Precisa de Docker com Compose v2 e de `python3` no host (só a biblioteca padrão, para os testes e o `check_logs.py`).
+Precisa de Linux ou WSL 2 (o `run_scenario.sh` usa `git` e o `timeout` do coreutils, que o macOS não traz), Docker com Compose v2 e `python3` no host (só a biblioteca padrão, para os testes e o `check_logs.py`). Clone com `git clone`: o script registra o commit no cabeçalho.
 
 **Testes:**
 
@@ -425,11 +433,11 @@ SERVER_ADDR=<endereço-dos-servidores> GROUPMNGR_ADDR=<endereço-dos-servidores>
   N_PEERS=3 ORDERING=total sh scripts/run_peer.sh
 ```
 
-`ORDERING`, `N_PEERS`, `WORKLOAD` e `WORKLOAD_SEED` precisam ser iguais em todos os peers. Os servidores não leem `ORDERING`; ele é repassado só para ficar registrado no contêiner. Portas a liberar: **TCP 5678** (comparisonServer), **TCP 5679** (cada peer), **TCP 5680** (GroupMngr) e **UDP 6789** (multicast entre peers). O passo a passo está em [docs/execucao-distribuida.md](docs/execucao-distribuida.md), escrito na Parte 2: desde a Parte 3 a imagem se chama `mpcomm-parte3`, e o `run_peer.sh` a constrói sozinho.
+`ORDERING`, `N_PEERS`, `WORKLOAD` e `WORKLOAD_SEED` precisam ser iguais em todos os peers. Os servidores não leem `ORDERING`; ele é repassado só para ficar registrado no contêiner. Portas a liberar: **TCP 5678** (comparisonServer), **TCP 5679** (cada peer), **TCP 5680** (GroupMngr) e **UDP 6789** (multicast entre peers). O passo a passo, atualizado para a Parte 3 (imagem `mpcomm-parte3`, que o `run_peer.sh` constrói sozinho), está em [docs/execucao-distribuida.md](docs/execucao-distribuida.md).
 
 ## Demonstração na nuvem
 
-A comparação FIFO × total também rodou em 4 VMs t3.micro da AWS Learner Lab, em 2026-12-11, com o código do commit `e661759`: uma VM por processo, `docker run --network host` e **sem NETEM**, de modo que o atraso é o da rede real entre us-east-1 e us-west-2. Variáveis: `N_PEERS=3`, `WORKLOAD_SEED=42` e, nos peers, `PEER_IP_MODE=public`. Os comandos exatos e as saídas do comparisonServer e dos 3 peers estão em [docs/evidencias/parte3-nuvem.txt](docs/evidencias/parte3-nuvem.txt).
+A comparação FIFO × total também rodou em 4 VMs t3.micro da AWS Learner Lab, em 2026-12-11, com o código do commit `e661759` (mesmo código de `4b1cef1`: nenhum `.py`, `.sh` ou `.yml` mudou entre os dois): uma VM por processo, `docker run --network host` e **sem NETEM**, de modo que o atraso é o da rede real entre us-east-1 e us-west-2. Variáveis: `N_PEERS=3`, `WORKLOAD_SEED=42` e, nos peers, `PEER_IP_MODE=public`. Os comandos exatos e as saídas do comparisonServer e dos 3 peers estão em [docs/evidencias/parte3-nuvem.txt](docs/evidencias/parte3-nuvem.txt).
 
 | VM | Região | IP público | Papel |
 |---|---|---|---|
@@ -469,18 +477,10 @@ Com o atraso real entre as regiões e a mesma semente, a ordem total terminou `C
 - N fixo durante o experimento, e ID do peer dado pela posição na lista do GroupMngr.
 - Sem autenticação no XML-RPC nem no UDP.
 - O modo interativo do comparisonServer não espera os N peers se registrarem (pendente desde a Parte 2); use `AUTO_ROUNDS`.
-- Cada mensagem (CMD com o comando) cabe num datagrama de até 1024 bytes.
+- Cada mensagem (um CMD com o seu comando) precisa caber num datagrama de 1024 bytes; maior que isso é recusada no envio.
 - O custo da ordem total cresce com N² mensagens por comando; os experimentos usam N=3.
 
 ## Partes anteriores
 
 - **Parte 1** — [beatrizgerogiannis/mpcomm-parte1](https://github.com/beatrizgerogiannis/mpcomm-parte1): XML-RPC no lugar de sockets crus, multicast confiável em UDP e FIFO por remetente.
 - **Parte 2** — [beatrizgerogiannis/mpcomm-parte2](https://github.com/beatrizgerogiannis/mpcomm-parte2): banco replicado sobre o multicast FIFO, Métrica 3 e a divergência das réplicas medida.
-
-## Equipe e contribuições
-
-Contribuições desta parte, tiradas do histórico do git (`git log parte2-final..HEAD`):
-
-- **Beatriz Gerogiannis** (beatrizgerogiannis): contratos C1–C6 em `docs/contratos.md`; `total_order.py` e os seus testes; custo por rodada (C6) na camada FIFO e no relatório do peer; `TotalOrderMulticast` e a seleção por `ORDERING`; correções da revisão (validação do C5, teste de ordem da fila de saída, contrato da Métrica 4); evidências locais e o resumo FIFO × total; README da Parte 3 e demonstração na nuvem (`docs/evidencias/parte3-nuvem.txt`); revisão e integração dos pull requests.
-- **Matheus**: Métrica 4 no comparisonServer e `tests/test_cost.py`; `ORDERING` no Compose e nos scripts, e a matriz de experimentos `scripts/run_experiments.sh`; diagramas em `docs/diagramas.md`.
-- **Geovanne** (Geovanne19): prints de tela das figuras de terminal e de contêineres (arquivos `docs/img/01` a `06`) e atualização de `docs/execucao-distribuida.md` para a Parte 3 (commit `8b0805c`).

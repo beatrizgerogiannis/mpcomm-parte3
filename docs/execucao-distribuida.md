@@ -11,7 +11,7 @@ O Compose continua válido para o teste local com rede bridge. Este guia é o ca
 - Docker, com permissão para `docker build` e `docker run`.
 - O repositório nesta máquina (os servidores compilam a imagem `mpcomm-parte3`).
 - Nas máquinas dos peers, o repositório: `scripts/run_peer.sh` constrói a imagem `mpcomm-parte3` sozinho.
-- Um shell com `sh`. No Linux, `bash scripts/run_servers.sh`.
+- Um shell POSIX (`sh`), como nos exemplos abaixo.
 
 `--network host` no Linux usa a rede da própria máquina. No Docker Desktop (Windows ou Mac) os contêineres compartilham a rede da VM do Docker: entre eles, `127.0.0.1` funciona; o `localhost` do Windows muitas vezes não alcança essas portas. A conferência é `docker logs`, não o navegador do Windows.
 
@@ -93,7 +93,7 @@ docker logs mpcomm-comparison
 docker logs mpcomm-peer
 ```
 
-`-f` acompanha. A rodada terminou bem quando o comparisonServer imprime `Peer log 0: OK` (e o mesmo para os outros peers) e `All peers delivered every message`. `DIVERGENT` na Métrica 3 não é falha: com FIFO, réplicas podem discordar do saldo.
+`-f` acompanha. A rodada terminou bem quando o comparisonServer imprime `Peer log 0: OK` (e o mesmo para os outros peers) e `All peers delivered every message`. `DIVERGENT` na Métrica 3 não é falha com `ORDERING=fifo` (as réplicas podem discordar do saldo). Com `ORDERING=total` é falha: o esperado é `CONSISTENT` em todas as rodadas.
 
 ## Como derrubar
 
