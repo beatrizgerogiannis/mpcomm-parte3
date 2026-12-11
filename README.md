@@ -180,6 +180,8 @@ sequenceDiagram
 
 O ponto do exemplo está no penúltimo passo: o `JUROS` já tem as N confirmações, mas não pode passar na frente do `DEPOSITAR`, que é menor em `(ts, ID)`. Nos peers 0 e 1 a ordem de chegada é outra, mas a ordem de entrega é a mesma.
 
+As figuras de terminal ilustram o funcionamento; foram geradas com o mesmo código das evidências (nenhum `.py`, `.sh` ou `.yml` mudou desde `4b1cef1`), mas com a documentação ainda em edição (por isso alguns cabeçalhos dizem `dirty`). Os números de referência são os de `docs/evidencias/`, gerados de árvore limpa.
+
 As réplicas registram a ordem em que aplicaram os comandos no campo `log` do relatório C2. Numa execução com `ORDERING=total`, os logs de dois peers mostram a mesma sequência:
 
 ![Logs de dois peers com ORDERING=total, com a mesma ordem de entrega dos comandos](docs/img/05-ordem-entrega-replicas.png)
@@ -479,6 +481,6 @@ Com o atraso real entre as regiões e a mesma semente, a ordem total terminou `C
 
 Contribuições desta parte, tiradas do histórico do git (`git log parte2-final..HEAD`):
 
-- **Beatriz Gerogiannis** (beatrizgerogiannis): contratos C1–C6 em `docs/contratos.md`; `total_order.py` e os seus testes; custo por rodada (C6) na camada FIFO e no relatório do peer; `TotalOrderMulticast` e a seleção por `ORDERING`; correções da revisão (validação do C5, teste de ordem da fila de saída, contrato da Métrica 4); evidências locais e o resumo FIFO × total; revisão e integração dos pull requests.
+- **Beatriz Gerogiannis** (beatrizgerogiannis): contratos C1–C6 em `docs/contratos.md`; `total_order.py` e os seus testes; custo por rodada (C6) na camada FIFO e no relatório do peer; `TotalOrderMulticast` e a seleção por `ORDERING`; correções da revisão (validação do C5, teste de ordem da fila de saída, contrato da Métrica 4); evidências locais e o resumo FIFO × total; README da Parte 3 e demonstração na nuvem (`docs/evidencias/parte3-nuvem.txt`); revisão e integração dos pull requests.
 - **Matheus**: Métrica 4 no comparisonServer e `tests/test_cost.py`; `ORDERING` no Compose e nos scripts, e a matriz de experimentos `scripts/run_experiments.sh`; diagramas em `docs/diagramas.md`.
-- **Geovanne** (Geovanne19): CONTRIBUICAO_PENDENTE
+- **Geovanne** (Geovanne19): prints de tela das figuras de terminal e de contêineres (arquivos `docs/img/01` a `06`) e atualização de `docs/execucao-distribuida.md` para a Parte 3 (commit `8b0805c`).
