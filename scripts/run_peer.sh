@@ -4,7 +4,7 @@
 # Required: SERVER_ADDR, GROUPMNGR_ADDR.
 # Identity: PEER_ADVERTISE_IP if set, otherwise PEER_IP_MODE (default public).
 # Optional: N_PEERS (default 6), WORKLOAD (default random), WORKLOAD_SEED (default 42; the same on
-# every peer), NETEM, NETEM_IFACE (default eth0).
+# every peer), ORDERING (default fifo; total selects Lamport order), NETEM, NETEM_IFACE (default eth0).
 # No address is built into this script.
 set -e
 
@@ -24,16 +24,14 @@ need() {
 need SERVER_ADDR
 need GROUPMNGR_ADDR
 
-IMAGE=mpcomm-parte2
-if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  echo "ERROR: Docker image $IMAGE was not found." >&2
-  echo "On a machine with this repository, run scripts/run_servers.sh first. It builds the image." >&2
-  exit 1
-fi
+IMAGE=mpcomm-parte3
+echo "Building $IMAGE"
+docker build -t "$IMAGE" "$ROOT"
 
 export N_PEERS="${N_PEERS:-6}"
 export WORKLOAD="${WORKLOAD:-random}"
 export WORKLOAD_SEED="${WORKLOAD_SEED:-42}"
+export ORDERING="${ORDERING:-fifo}"
 export PEER_IP_MODE="${PEER_IP_MODE:-public}"
 export PEER_UDP_PORT="${PEER_UDP_PORT:-6789}"
 export NETEM_IFACE="${NETEM_IFACE:-eth0}"
@@ -52,6 +50,7 @@ docker run -d --name mpcomm-peer --network host --cap-add NET_ADMIN \
   -e N_PEERS \
   -e WORKLOAD \
   -e WORKLOAD_SEED \
+  -e ORDERING \
   -e PEER_IP_MODE \
   -e PEER_ADVERTISE_IP \
   -e PEER_UDP_PORT \

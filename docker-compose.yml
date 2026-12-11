@@ -60,6 +60,8 @@ services:
       # workload.py — commands of each round: random | tanenbaum (C3)
       WORKLOAD: ${WORKLOAD:-random}
       WORKLOAD_SEED: ${WORKLOAD_SEED:-42}
+      # fifo keeps Parte 2 delivery; total is Lamport total order (C5)
+      ORDERING: ${ORDERING:-fifo}
       # netsim.py — software-level simulation (alternative to NETEM; default = disabled)
       LOSS_RATE: ${LOSS_RATE:-0}
       DELAY_MS:  ${DELAY_MS:-0}
