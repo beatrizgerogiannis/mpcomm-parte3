@@ -1,0 +1,63 @@
+=== ORDERING=total NETEM='delay 50ms 40ms loss 5%' AUTO_ROUNDS=20,20,20 WORKLOAD=random WORKLOAD_SEED=42 N=3 (2026-12-11 15:58:46, commit 4b1cef1 clean) ===
+command: ORDERING=total WORKLOAD=random WORKLOAD_SEED=42 AUTO_ROUNDS=20,20,20 N_PEERS=3 scripts/run_scenario.sh "delay 50ms 40ms loss 5%"
+NETEM='delay 50ms 40ms loss 5%' código: 0
+--- comparisonServer ---
+=== Metric 1: FIFO and Completeness Check (Per-Sender Order) ===
+  Peer log 0: OK
+  Peer log 1: OK
+  Peer log 2: OK
+  All peers delivered every message (0..19) without loss, duplicates, or FIFO violations.
+  Found 0 unordered message rounds
+=== Metric 3: Replica consistency ===
+  CONSISTENT
+  Balance diff: A=0 B=0
+  Commands with different results: 0
+Metric 4 (cost): ordering=total cmds=60 datagrams=1190 per_cmd=19.83 lat_p50_ms=339 lat_p95_ms=516 lat_max_ms=535
+=== Metric 1: FIFO and Completeness Check (Per-Sender Order) ===
+  Peer log 0: OK
+  Peer log 1: OK
+  Peer log 2: OK
+  All peers delivered every message (0..19) without loss, duplicates, or FIFO violations.
+  Found 0 unordered message rounds
+=== Metric 3: Replica consistency ===
+  CONSISTENT
+  Balance diff: A=0 B=0
+  Commands with different results: 0
+Metric 4 (cost): ordering=total cmds=60 datagrams=1199 per_cmd=19.98 lat_p50_ms=227 lat_p95_ms=405 lat_max_ms=505
+=== Metric 1: FIFO and Completeness Check (Per-Sender Order) ===
+  Peer log 0: OK
+  Peer log 1: OK
+  Peer log 2: OK
+  All peers delivered every message (0..19) without loss, duplicates, or FIFO violations.
+  Found 0 unordered message rounds
+=== Metric 3: Replica consistency ===
+  CONSISTENT
+  Balance diff: A=0 B=0
+  Commands with different results: 0
+Metric 4 (cost): ordering=total cmds=60 datagrams=1193 per_cmd=19.88 lat_p50_ms=274 lat_p95_ms=401 lat_max_ms=550
+--- python3 tests/check_logs.py --since 1797015526 3 20 ---
+logs/logfile0.log: modified 2026-12-11 15:58:57
+logs/logfile0.log: 0 FIFO violations
+logs/logfile0.log: OK (60 entries)
+logs/logfile1.log: modified 2026-12-11 15:58:57
+logs/logfile1.log: 0 FIFO violations
+logs/logfile1.log: OK (60 entries)
+logs/logfile2.log: modified 2026-12-11 15:58:57
+logs/logfile2.log: 0 FIFO violations
+logs/logfile2.log: OK (60 entries)
+OK
+check_logs código: 0
+--- resumos por rodada, erros e avisos (peers e comparison, todas as rodadas) ---
+peer-3        | Ordering: total
+peer-3        | Round 1 finished: 60 messages delivered, 189 data sent, 197 acks sent, 11 retransmissions, 8 duplicates discarded, 26 gaps detected, 73 held back
+peer-3        | Round 2 finished: 60 messages delivered, 189 data sent, 194 acks sent, 16 retransmissions, 5 duplicates discarded, 29 gaps detected, 68 held back
+peer-2        | Ordering: total
+peer-3        | Round 3 finished: 60 messages delivered, 189 data sent, 199 acks sent, 9 retransmissions, 10 duplicates discarded, 32 gaps detected, 76 held back
+peer-2        | Round 1 finished: 60 messages delivered, 189 data sent, 196 acks sent, 11 retransmissions, 7 duplicates discarded, 28 gaps detected, 70 held back
+peer-1        | Ordering: total
+peer-2        | Round 2 finished: 60 messages delivered, 189 data sent, 199 acks sent, 14 retransmissions, 10 duplicates discarded, 31 gaps detected, 61 held back
+peer-2        | Round 3 finished: 60 messages delivered, 189 data sent, 195 acks sent, 16 retransmissions, 6 duplicates discarded, 34 gaps detected, 59 held back
+peer-1        | Round 1 finished: 60 messages delivered, 189 data sent, 194 acks sent, 14 retransmissions, 5 duplicates discarded, 30 gaps detected, 66 held back
+peer-1        | Round 2 finished: 60 messages delivered, 189 data sent, 200 acks sent, 9 retransmissions, 11 duplicates discarded, 29 gaps detected, 57 held back
+peer-1        | Round 3 finished: 60 messages delivered, 189 data sent, 192 acks sent, 15 retransmissions, 3 duplicates discarded, 28 gaps detected, 57 held back
+script código: 0
