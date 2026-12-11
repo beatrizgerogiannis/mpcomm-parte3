@@ -1,13 +1,15 @@
 # Trabalho de Sistemas Distribuídos (UFG) — Parte 3
 
+A Parte 3 é a parte final do trabalho: não há Parte 4 (aviso do professor, 11/12/2026).
+
 Prazo: sexta, 11/12/2026, 23:59.
 
 ## Escopo
 
 - Ordem total com o multicast totalmente ordenado de Lamport (Tanenbaum & van Steen, Cap. 5), sobre a camada FIFO confiável da Parte 2.
 - Verificar com experimentos (FIFO × total, mesma `WORKLOAD_SEED`, com e sem NETEM) que as réplicas ficam `CONSISTENT`.
-- Medir o custo (C6, Métrica 4) como linha de base da Parte 4.
-- **Fora do escopo:** a coordenação mais leve da Parte 4 (Cap. 7), sequenciador, ISIS, ordem causal, TRANSFERIR, tolerância a falhas de peer.
+- Medir o custo (C6, Métrica 4) da ordem total em relação à FIFO.
+- **Fora do escopo:** coordenação mais leve (Cap. 7), sequenciador, ISIS, ordem causal, TRANSFERIR, tolerância a falhas de peer.
 
 ## Contratos
 
@@ -50,7 +52,7 @@ Lógica pura do Lamport: total_order.py (pronto, #2), usada pela TotalOrderMulti
 - `netconfig.py` — IP que o peer registra (C4).
 - `constMP.py` — configuração por variáveis de ambiente (C4).
 - `GroupMngr.py` — gerenciador de grupo (XML-RPC).
-- `comparisonServer.py` — inicia as rodadas e calcula as Métricas 1–3 (4 a fazer).
+- `comparisonServer.py` — inicia as rodadas e calcula as Métricas 1–4 (Métrica 4 feita, #4).
 - `scripts/run_scenario.sh`, `scripts/run_peer.sh`, `scripts/run_servers.sh` — execução.
 - `docker-compose.yml`, `Dockerfile`, `requirements.txt` — execução local.
 - `tests/` — unittest; `tests/test_total_order.py` cobre `total_order.py`; `tests/test_total_order_multicast.py` cobre a camada; `tests/check_logs.py` verifica os logs.
@@ -84,13 +86,13 @@ Com `ORDERING=total`, `DIVERGENT` na Métrica 3 é falha do critério (mas a sa�
 - [x] #1 contratos em `docs/contratos.md`
 - [x] #2 `total_order.py`
 - [x] #3 `TotalOrderMulticast` — 3a custo C6; 3b camada `ORDERING=total` (branch `issue-3b-total-order-layer`)
-- [ ] #4 Métrica 4 (Matheus)
-- [ ] #5 `ORDERING` em compose/scripts + `run_experiments.sh` (Geovanne)
-- [ ] #6 diagramas (Geovanne)
-- [ ] #7 evidências locais (Beatriz)
+- [x] #4 Métrica 4 (Matheus)
+- [x] #5 `ORDERING` em compose/scripts + `run_experiments.sh` (Geovanne)
+- [x] #6 diagramas (Geovanne)
+- [x] #7 evidências locais (Beatriz)
 - [ ] #8 nuvem (Matheus)
-- [ ] #9 README (Beatriz)
-- [ ] #10 vídeo (todos)
+- [ ] #9 README (Beatriz) — em andamento (branch `issue-9-readme`)
+- ~~#10 vídeo (todos)~~ — cancelado (o professor informou em 11/12 que não há vídeo)
 - [ ] #11 checklist (Beatriz)
 
 Adiados da Parte 2: ID estável no GroupMngr; modo interativo esperar os N peers.

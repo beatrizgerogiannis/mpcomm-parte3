@@ -1,332 +1,463 @@
-# MPComm — Parte 2: banco replicado sobre multicast FIFO
+# MPComm — Parte 3: ordem total com relógios de Lamport
 
-Trabalho de Sistemas Distribuídos (UFG). O ponto de partida é o MPComm do prof. Fábio ([professorfabio/MPComm](https://github.com/professorfabio/MPComm)) no estado final da Parte 1 (tag [`parte1-final`](https://github.com/beatrizgerogiannis/mpcomm-parte2/tree/parte1-final); resumo em [Base: Parte 1](#base-parte-1)).
+Trabalho de Sistemas Distribuídos (UFG), terceira e última parte. Partindo do banco replicado da Parte 2, que usa multicast confiável com ordem FIFO por remetente, esta parte acrescenta uma camada de **ordem total**: o multicast totalmente ordenado com relógios de Lamport (Tanenbaum & van Steen, Cap. 5), entre a aplicação e a camada FIFO.
+A camada FIFO, o banco e o gerador de carga não mudaram. A variável `ORDERING=fifo|total` escolhe a camada de entrega, e assim o mesmo experimento roda com as duas.
+Com a mesma semente e a mesma rede, só trocando `ORDERING`, as réplicas que divergiam passam a terminar iguais em todas as rodadas medidas. O preço é pago em datagramas por comando e no tempo de espera pelas confirmações.
 
-Na Parte 1 as mensagens do multicast não tinham conteúdo: cada peer só registrava `(remetente, seq)`. Na Parte 2 elas carregam comandos bancários, e cada peer é uma réplica das mesmas contas. O objetivo é tornar visível e mensurável que entrega confiável com FIFO por remetente não basta para manter réplicas iguais: comandos de remetentes diferentes chegam em ordens diferentes e os saldos finais divergem. Ordem total e ordem causal, que consertariam isso, ficam para as Partes 3 e 4. Aqui a divergência é o resultado esperado.
+Resultado principal (Métrica 3 do comparisonServer, `N_PEERS=3`, `WORKLOAD_SEED=42`, commit `4b1cef1`; detalhes em [Considerações sobre garantia de consistência](#considerações-sobre-garantia-de-consistência)):
 
-Integrantes: Beatriz Gerogiannis, Geovanne e Matheus.
+| Cenário | Rodadas × cmds/peer | `ORDERING=fifo` (Parte 2) | `ORDERING=total` (Parte 3) |
+|---|---|---|---|
+| sem netem, carga `random` | 3 × 20 | 3 `CONSISTENT`, 0 `DIVERGENT` | 3 `CONSISTENT`, 0 `DIVERGENT` |
+| `delay 50ms 40ms loss 5%`, carga `random` | 3 × 20 | 0 `CONSISTENT`, **3 `DIVERGENT`** | **3 `CONSISTENT`**, 0 `DIVERGENT` |
+| `delay 50ms 40ms`, carga `tanenbaum` | 5 × 1 | 0 `CONSISTENT`, **5 `DIVERGENT`** | **5 `CONSISTENT`**, 0 `DIVERGENT` |
 
-**Estado desta versão do texto.** Já estão no código: JSON no transporte (#2), camada de entrega `multicast.py` (#3), `bank.py` (#4), o peer como réplica do banco com envio do relatório C2 (#5), `workload.py` (#6), Métrica 3 (#7), configuração 100% por variáveis de ambiente (#15), scripts e guia de execução em máquinas diferentes (#16) e ACK casado por ID (#12). As evidências da divergência (#10) foram geradas no commit `1297929`, com a árvore limpa. Ficam como limitação, para a Parte 3: ID estável no GroupMngr (#8) e modo interativo que espera os N peers (#9).
+## Sumário
 
-## Aplicação: banco replicado
+1. [Ponto de partida (Parte 2)](#ponto-de-partida-parte-2)
+2. [Mecanismo escolhido](#mecanismo-escolhido)
+3. [Como funciona](#como-funciona)
+4. [Arquitetura](#arquitetura)
+5. [Considerações sobre garantia de consistência](#considerações-sobre-garantia-de-consistência)
+6. [Como verificamos que os testes testam](#como-verificamos-que-os-testes-testam)
+7. [Como rodar](#como-rodar)
+8. [Demonstração na nuvem](#demonstração-na-nuvem)
+9. [Notas de medição](#notas-de-medição)
+10. [Limitações](#limitações)
+11. [Partes anteriores](#partes-anteriores)
+12. [Equipe e contribuições](#equipe-e-contribuições)
 
-O sistema é uma **máquina de estados replicada**. Em cada rodada todo peer começa do mesmo estado (contas `A` e `B` com R$ 1.000,00 cada, guardados em centavos: `100000`) e aplica os comandos que o multicast entrega, na ordem em que eles são entregues. `Bank.apply` é determinístico e só usa inteiros, então duas réplicas que aplicam a mesma sequência terminam com o mesmo saldo, inclusive em máquinas diferentes. Se a ordem muda, o saldo pode mudar.
+## Ponto de partida (Parte 2)
 
-Comandos (contrato C1). São o payload JSON da mensagem `DATA`, sempre com valores inteiros:
+Cada peer é uma réplica de um banco com as contas `A` e `B`, que começam com R$ 1.000,00 cada (guardados em centavos, `100000`) e voltam a esse valor a cada rodada. Os comandos são `DEPOSITAR`, `SACAR` (recusado se não houver saldo) e `JUROS` (em pontos-base), todos com valores inteiros ([bank.py](bank.py), contrato C1 em [docs/contratos.md](docs/contratos.md)). O peer envia seus comandos por multicast e aplica no banco cada comando que a camada de entrega lhe entrega, inclusive os seus.
 
+A Parte 2 entregava com confiabilidade e em ordem FIFO por remetente, mas sem ordem entre remetentes diferentes. Isso não basta, porque `DEPOSITAR` e `JUROS` não comutam. Com o peer 0 enviando `DEPOSITAR A R$ 100,00` e o peer 1 enviando `JUROS A 1%`:
+
+| Ordem de aplicação na conta A | Saldo final |
+|---|---:|
+| `DEPOSITAR` e depois `JUROS`: 1.000,00 + 100,00 = 1.100,00; + 1% | **1.111,00** |
+| `JUROS` e depois `DEPOSITAR`: 1.000,00 + 1% = 1.010,00; + 100,00 | **1.110,00** |
+
+Cada réplica recebe os dois comandos numa ordem que depende da rede, e as réplicas terminam com saldos diferentes, mesmo com a Métrica 1 (FIFO e completude) passando em todas. Os detalhes da Parte 2 (aplicação, métricas, relatório C2, execução na nuvem) estão em [beatrizgerogiannis/mpcomm-parte2](https://github.com/beatrizgerogiannis/mpcomm-parte2).
+
+## Mecanismo escolhido
+
+Os três mecanismos clássicos de multicast totalmente ordenado:
+
+| | Sequenciador central | Multicast totalmente ordenado com Lamport | ISIS |
+|---|---|---|---|
+| Como decide a ordem | um processo dá a cada comando um número de ordem global | relógio de Lamport; fila por `(ts, ID)`; entrega com a confirmação de todos | o remetente coleta prioridades propostas e anuncia a prioridade final |
+| Mensagens por comando | da ordem de N: o comando e o número de ordem do sequenciador | da ordem de N²: o comando para N e um TACK de cada um dos N−1 outros, para N | da ordem de N: o comando para N, as propostas de volta ao remetente e a decisão final para N |
+| Ponto único de falha | sim, o sequenciador (substituí-lo exige eleição) | não; mas um peer parado trava a entrega de todos | não; mas um peer parado também trava |
+| Complexidade | baixa | média: relógio, fila e confirmações | maior: duas prioridades por mensagem e reordenação da fila quando chega a final |
+
+Escolhemos o **multicast totalmente ordenado com relógios de Lamport** porque:
+
+- é o mecanismo que o Cap. 5 de Tanenbaum & van Steen apresenta para exatamente este exemplo, o do depósito e dos juros numa conta replicada, que já é a nossa carga `tanenbaum`;
+- é totalmente distribuído: todos os peers rodam o mesmo código, e nenhum tem papel especial;
+- usa a hipótese que a prova exige, canais FIFO confiáveis entre cada par de processos, e essa camada já existia e estava testada desde a Parte 2 (`ReliableFifoMulticast`).
+
+## Como funciona
+
+### Mensagens (contrato C5)
+
+Com `ORDERING=total`, a aplicação continua chamando `multicast(cmd)`, e a camada nova embrulha o comando numa das três mensagens abaixo, que vão como payload do `DATA` da camada FIFO. A camada FIFO e o [transport.py](transport.py) não mudam.
+
+```json
+{"t": "CMD",  "ts": 7,  "k": 0, "cmd": {"op": "DEPOSITAR", "conta": "A", "valor": 10000}}
+{"t": "TACK", "ts": 9,  "of": [0, 7]}
+{"t": "TEND", "ts": 12, "n": 20}
 ```
-{"op": "DEPOSITAR", "conta": "A", "valor": 10000}   centavos: R$ 100,00
-{"op": "SACAR",     "conta": "A", "valor": 50000}   RECUSADO se saldo < valor
-{"op": "JUROS",     "conta": "A", "bp": 100}        pontos-base: 100 = 1%
+
+- `CMD`: um comando da aplicação. `ts` é o relógio de Lamport de quem envia, `k` é o índice do comando no remetente (0, 1, 2...).
+- `TACK`: confirmação de um CMD, identificado por `of = [remetente, ts]`. Cada um dos N−1 outros peers faz multicast de 1 TACK por CMD. O próprio CMD conta como a confirmação do remetente.
+- `TEND`: fim dos comandos do peer na rodada; `n` é quantos CMD ele enviou.
+
+Todo multicast também volta para o próprio remetente, pela camada FIFO, como na Parte 2.
+
+### Relógio de Lamport
+
+A lógica está em [total_order.py](total_order.py) (`LamportQueue`, lógica pura, sem sockets nem threads). Um relógio por peer, zerado a cada rodada:
+
+- `stamp()`: antes de enviar qualquer CMD, TACK ou TEND, `relógio = relógio + 1`, e a mensagem leva esse valor;
+- `observe(ts)`: ao receber qualquer CMD, TACK ou TEND, `relógio = max(relógio, ts) + 1`.
+
+A camada chama `observe(ts)` do CMD **antes** de carimbar o TACK que o confirma. Por isso todo TACK tem `ts` maior que o do CMD que ele confirma.
+
+### Fila e regra de entrega
+
+Cada réplica guarda os CMDs recebidos numa fila ordenada por `(ts, ID do remetente)`. O ID desempata dois CMDs com o mesmo `ts`, e como cada remetente nunca repete um `ts`, o par é único. Para cada CMD a réplica anota quem já o confirmou (o remetente, implicitamente, mais quem mandou TACK). Um TACK pode chegar antes do próprio CMD, porque vem pelo canal de outro peer, e fica guardado.
+
+**Regra:** um CMD é entregue à aplicação quando está no **início** da fila **e** tem a confirmação dos **N** peers. A réplica entrega em sequência enquanto o novo início também estiver completo (`pop_deliverable`).
+
+### Por que é correto
+
+Suponha que o CMD `m = (ts, i)` está no início da fila da réplica `r` e já tem as N confirmações. Pode chegar depois a `r` algum CMD `m' = (ts', j)` menor que `m`?
+
+1. Cada peer carimba as suas mensagens em ordem crescente de `ts` e as põe no canal nessa ordem (fila de saída única, ver [Arquitetura](#arquitetura)). O canal de `j` para `r` é FIFO.
+2. Se `j ≠ i`, a confirmação de `j` é um TACK com `ts_tack > ts`. Um `m'` de `j` com `(ts', j) < (ts, i)` tem `ts' ≤ ts < ts_tack`: foi carimbado e enviado antes do TACK, pelo mesmo canal FIFO, então chegou a `r` antes do TACK. Qualquer CMD que `j` envie depois do TACK tem `ts` maior ainda.
+3. Se `j = i`, os CMDs anteriores de `i` têm `ts` menor e foram enviados antes de `m`, pelo mesmo canal: também já chegaram.
+
+Logo, quando o início da fila tem as N confirmações, nenhum CMD menor ainda pode chegar. Toda réplica entrega então os mesmos CMDs na mesma ordem `(ts, ID)`. Como cada remetente carimba os seus CMDs em ordem crescente, essa ordem respeita a ordem de envio de cada peer, e a Métrica 1 (FIFO por remetente) continua passando.
+
+### Fim da rodada
+
+Depois dos seus CMDs, cada peer faz multicast de `TEND` com `n`. A camada FIFO interna também precisa do seu `END`, que anuncia o total de DATA enviados (`total = nextSeq`), então nada pode sair depois dele. A camada só pede esse `END` interno quando já enfileirou o próprio `TEND`, já recebeu o `TEND` dos N peers (pelo FIFO, depois do TEND de `j` não chega mais nenhum CMD de `j`) e já enfileirou todos os TACKs que devia (`tacks_due()`). A rodada termina quando a camada FIFO completou e a fila de Lamport está vazia com os `n` de todos os TENDs entregues (`is_done()`).
+
+### Sem ordem total (Parte 2) × com ordem total
+
+O diagrama abaixo é o problema da Parte 2: FIFO por remetente, sem ordem entre remetentes.
+
+```mermaid
+sequenceDiagram
+  participant P0 as Peer 0
+  participant P1 as Peer 1
+  participant P2 as Peer 2
+  Note over P0,P2: As três réplicas começam com A = R$ 1.000,00
+  P0->>P0: DEPOSITAR A R$ 100,00 (cópia própria)
+  P1->>P1: JUROS A 1% (cópia própria)
+  P1->>P2: JUROS A 1%
+  P0->>P1: DEPOSITAR A R$ 100,00
+  P1->>P0: JUROS A 1%
+  P0->>P2: DEPOSITAR A R$ 100,00
+  Note over P0: aplica DEPOSITAR e depois JUROS<br/>1.000,00 + 100,00 = 1.100,00<br/>1.100,00 + 1% = 1.111,00
+  Note over P1: aplica JUROS e depois DEPOSITAR<br/>1.000,00 + 1% = 1.010,00<br/>1.010,00 + 100,00 = 1.110,00
+  Note over P2: JUROS chegou antes do DEPOSITAR<br/>termina com 1.110,00
+  Note over P0,P2: FIFO por remetente, mas sem ordem entre remetentes:<br/>A = 1.111,00 no peer 0 e 1.110,00 nos peers 1 e 2 (Métrica 3: DIVERGENT)
 ```
 
-- `JUROS` faz `saldo = saldo + saldo * bp // 10000`, com arredondamento para baixo.
-- `Bank.apply(cmd)` devolve `OK`, `RECUSADO` ou `INVALIDO` e nunca lança exceção: um comando malformado vindo da rede não derruba a réplica.
-- Consultar saldo é leitura local da réplica e não passa pelo multicast.
-- O estado volta ao inicial a cada rodada.
+O mesmo exemplo com a ordem total de Lamport:
 
-Código em [bank.py](bank.py), testes em [tests/test_bank.py](tests/test_bank.py).
+```mermaid
+sequenceDiagram
+  participant P0 as Peer 0
+  participant P1 as Peer 1
+  participant P2 as Peer 2
+  Note over P0,P2: Relógio: +1 ao enviar, max(relógio, ts) + 1 ao receber.<br/>Todo multicast também volta para o próprio remetente.<br/>TACK e TEND também levam ts (omitido abaixo).
+  P0->>P1: CMD ts=1 k=0 DEPOSITAR A R$ 100,00
+  P1->>P0: CMD ts=1 k=0 JUROS A 1%
+  P1->>P2: CMD ts=1 k=0 JUROS A 1%
+  P0->>P2: CMD ts=1 k=0 DEPOSITAR A R$ 100,00
+  Note over P2: JUROS chegou primeiro, mas (1, 0) fica na frente de (1, 1) na fila
+  P1->>P0: TACK of=[0, 1]
+  P1->>P2: TACK of=[0, 1]
+  P0->>P1: TACK of=[1, 1]
+  P0->>P2: TACK of=[1, 1]
+  P2->>P0: TACK of=[1, 1]
+  P2->>P1: TACK of=[1, 1]
+  P2->>P0: TACK of=[0, 1]
+  P2->>P1: TACK of=[0, 1]
+  Note over P0,P2: Fila nas 3 réplicas: (1, 0) DEPOSITAR antes de (1, 1) JUROS.<br/>O próprio CMD confirma pelo remetente, e os TACKs dos outros 2 completam as N confirmações.
+  Note over P0,P2: Entrega na mesma ordem: DEPOSITAR e depois JUROS.<br/>A = 1.111,00 nas 3 réplicas (Métrica 2: 0, Métrica 3: CONSISTENT)
+  Note over P0,P2: No fim, cada peer faz multicast de TEND com n = quantos CMD enviou
+```
 
-**DEPOSITAR e JUROS não comutam.** Os juros incidem sobre o saldo do momento, então importa se o depósito já entrou:
+### Exemplo passo a passo: a fila do peer 2
 
-| Ordem de aplicação na conta A | Depois do 1º | Depois do 2º |
-|---|---:|---:|
-| `DEPOSITAR 10000`, depois `JUROS 100` | 1.100,00 | **1.111,00** |
-| `JUROS 100`, depois `DEPOSITAR 10000` | 1.010,00 | **1.110,00** |
+O diagrama abaixo acompanha o relógio e a fila `(ts, ID)` do peer 2 no mesmo exemplo. Como nos diagramas acima, o peer 2 não envia comando (na carga `tanenbaum` ele envia `DEPOSITAR B`, que não interfere na conta A). Os `ts` dos TACKs de P0 e P1 supõem que, em cada um deles, a cópia própria do CMD voltou antes do CMD do outro.
 
-Um real de diferença já basta para o `hash` das duas réplicas sair diferente.
+```mermaid
+sequenceDiagram
+  participant P0 as Peer 0
+  participant P1 as Peer 1
+  participant P2 as Peer 2 (fila)
+  Note over P2: relógio 0, fila vazia
+  P1->>P2: CMD ts=1 JUROS A 1%
+  Note over P2: observe: relógio 2. TACK of=[1, 1] com ts=3<br/>fila: (1, 1) JUROS, confirmado por 1
+  P0->>P2: CMD ts=1 DEPOSITAR A R$ 100,00
+  Note over P2: observe: relógio 4. TACK of=[0, 1] com ts=5<br/>fila: (1, 0) DEPOSITAR, confirmado por 0<br/>fila: (1, 1) JUROS, confirmado por 1<br/>DEPOSITAR chegou depois, mas vai para o início
+  P2->>P2: TACK ts=3 of=[1, 1] (cópia própria)
+  Note over P2: relógio 6<br/>(1, 0) DEPOSITAR: 0<br/>(1, 1) JUROS: 1 e 2
+  P2->>P2: TACK ts=5 of=[0, 1] (cópia própria)
+  Note over P2: relógio 7<br/>(1, 0) DEPOSITAR: 0 e 2<br/>(1, 1) JUROS: 1 e 2
+  P0->>P2: TACK ts=4 of=[1, 1]
+  Note over P2: relógio 8<br/>(1, 1) JUROS já tem 0, 1 e 2, mas não está no início: espera
+  P1->>P2: TACK ts=4 of=[0, 1]
+  Note over P2: relógio 9<br/>(1, 0) DEPOSITAR completo e no início: entrega, A = 1.100,00<br/>(1, 1) JUROS vira o início, completo: entrega, A = 1.111,00
+```
 
-**A ordem de dois SACAR muda a decisão.** Conta A com R$ 1.000,00, um peer pede `SACAR 60000` e outro `SACAR 50000`:
+*Figura — exemplo ilustrativo calculado com as regras de total_order.py, não é medição (relógio e `ts` obtidos com `stamp()`/`observe()`, sob a hipótese de chegada descrita acima).*
 
-| Ordem | 1º saque | 2º saque | Saldo final |
-|---|---|---|---:|
-| 600,00 antes de 500,00 | OK (sobram 400,00) | RECUSADO | 400,00 |
-| 500,00 antes de 600,00 | OK (sobram 500,00) | RECUSADO | 500,00 |
+O ponto do exemplo está no penúltimo passo: o `JUROS` já tem as N confirmações, mas não pode passar na frente do `DEPOSITAR`, que é menor em `(ts, ID)`. Nos peers 0 e 1 a ordem de chegada é outra, mas a ordem de entrega é a mesma.
 
-Muda o saldo e muda a resposta: o mesmo saque é aprovado numa réplica e recusado em outra. Por isso o relatório da réplica (C2) guarda o resultado de cada comando, não só os saldos. Dois `DEPOSITAR` comutam (é uma soma), e é por isso que a conta B termina igual em todas as réplicas no modo `tanenbaum`.
+As réplicas registram a ordem em que aplicaram os comandos no campo `log` do relatório C2. Numa execução com `ORDERING=total`, os logs de dois peers mostram a mesma sequência:
 
-**Carga** ([workload.py](workload.py), contrato C3). `generate(seed, rodada, peer, n, mode)` devolve os `n` comandos que um peer envia na rodada:
+![Logs de dois peers com ORDERING=total, com a mesma ordem de entrega dos comandos](docs/img/05-ordem-entrega-replicas.png)
 
-- `random`: gerador `random.Random(f"{seed}-{rodada}-{peer}")`, reproduzível pelo `WORKLOAD_SEED`. 50% `DEPOSITAR` (R$ 10,00 a 200,00), 25% `SACAR` (R$ 50,00 a 600,00) e 25% `JUROS` (1% a 5%), na conta A ou B.
-- `tanenbaum`: o exemplo de Tanenbaum e van Steen para ordem total (depósito e juros na mesma conta replicada). O peer 0 envia `DEPOSITAR A 10000`, o peer 1 `JUROS A 100` e os demais `DEPOSITAR B 100`, cada um repetido `n` vezes. Só os peers 0 e 1 mexem na conta A, então a divergência fica isolada nela.
+*Figura 1 — `log` (remetente, k) e saldo de dois peers na mesma rodada com `ORDERING=total`: mesma ordem, mesmo saldo.*
 
 ## Arquitetura
 
-Três processos, nas mesmas portas da Parte 1:
+### Camadas
 
-| Processo | Programa | Porta | Papel |
-|---|---|---|---|
-| GroupMngr | [GroupMngr.py](GroupMngr.py) | TCP 5680 | `register`, `list`, `unregister`, `stop` (XML-RPC) |
-| comparisonServer | [comparisonServer.py](comparisonServer.py) | TCP 5678 | `start` em cada peer, recebe `submitLog`, calcula as métricas |
-| peer (réplica) | [peerCommunicatorUDP.py](peerCommunicatorUDP.py) | TCP 5679 e UDP 6789 | uma réplica do banco e o multicast entre peers |
+```mermaid
+flowchart TD
+  subgraph Peer["peer (peerCommunicatorUDP.py)"]
+    APP["Aplicação<br/>bank.py + workload.py"]
+    TOM["TotalOrderMulticast<br/>ordem total de Lamport (ORDERING=total)"]
+    RFM["ReliableFifoMulticast<br/>ACK, retransmissão, FIFO por remetente"]
+    TR["transport.py + netsim.py<br/>JSON, limite de 1024 bytes, perda e atraso simulados"]
+  end
+  UDP(("UDP<br/>porta 6789"))
+  GM["GroupMngr<br/>lista de peers"]
+  CS["comparisonServer<br/>rodadas e Métricas 1 a 4"]
 
-Dentro do peer, as camadas são estas (cada uma só conhece a de baixo):
-
-```
-  peerCommunicatorUDP.py   ORQUESTRAÇÃO   registro, start (RPC), rodada, relatório, logs
-      │                                   (é o peer.py da arquitetura-alvo; o arquivo ainda
-      │                                    tem o nome da Parte 1)
-      ├─ bank.py           APLICAÇÃO      estado das contas, apply(cmd), state_hash()  [lógica pura]
-      ├─ workload.py       APLICAÇÃO      comandos de cada peer por rodada             [lógica pura]
-      │
-      │        multicast(payload) ▼            ▲ on_deliver(sender, seq, payload)
-      │
-      └─ multicast.py      ENTREGA        ReliableFifoMulticast: ACK, retransmissão,
-           │                              rodadas, hold-back FIFO, threads e sockets UDP
-           ├─ reliability.py              seq, ACK, hold-back FIFO da Parte 1           [lógica pura]
-           └─ transport.py TRANSPORTE     encode/decode JSON, validação, limite de 1024 B
-                └─ netsim.py              perda e atraso simulados no envio (opcional)
-
-  netconfig.py             IP que o peer registra no GroupMngr
+  APP -- "multicast(cmd) / on_deliver(sender, k, cmd)" --> TOM
+  TOM -- "DATA com CMD, TACK ou TEND" --> RFM
+  APP -. "ORDERING=fifo: direto na camada FIFO" .-> RFM
+  RFM --> TR
+  TR <--> UDP
+  Peer <-- "XML-RPC: register, list" --> GM
+  CS <-- "XML-RPC: start, submitLog" --> Peer
+  CS <-- "XML-RPC: list" --> GM
 ```
 
-**Interface de entrega.** A aplicação só fala com a camada de entrega por dois pontos:
+- **Interface inalterada.** As duas camadas de entrega oferecem `multicast(payload)` e o callback `on_deliver(sender, seq, payload)`, além do controle da rodada (`start_round`, `wait_all_ready`, `end_round`, `wait_complete`, `wait_acked`, `stats`). Com `ORDERING=total`, `seq` é o `k` do comando no remetente, então o log da réplica continua `[[remetente, k], ...]` e as Métricas 1, 2 e 3 funcionam sem mudança. A `TotalOrderMulticast` expõe `currentRound` da camada FIFO, que o peer lê no `on_deliver` para descartar entregas atrasadas de uma rodada anterior.
+- **Seleção por ambiente.** O peer lê `ORDERING` (padrão `fifo`; outro valor faz o peer sair na partida) e cria um `TotalOrderMulticast` ou o `ReliableFifoMulticast` da Parte 2. A aplicação não importa `socket`, `reliability`, `transport` nem `total_order`.
+- **Arquivos novos:** [total_order.py](total_order.py) (lógica pura do Lamport, `LamportQueue`) e [total_order_multicast.py](total_order_multicast.py) (`TotalOrderMulticast`: threads, filas e ligação com a camada FIFO). Também mudaram [peerCommunicatorUDP.py](peerCommunicatorUDP.py) (seleção por `ORDERING` e custo C6 no relatório), [multicast.py](multicast.py) (só contadores de custo, C6), [comparisonServer.py](comparisonServer.py) (Métrica 4) e os scripts (`ORDERING`).
+- **Não mudaram:** [bank.py](bank.py), [workload.py](workload.py), [reliability.py](reliability.py) e [transport.py](transport.py).
 
-- `multicast(payload: dict) -> seq`: envia o comando a todos os peers, inclusive ao próprio remetente;
-- `on_deliver(sender: int, seq: int, payload: dict)`: callback chamado na thread receptora, na ordem de entrega (FIFO por remetente, depois do hold-back) e antes de a rodada ser marcada como completa. O peer aplica o comando no banco dentro desse callback.
+### Dentro da TotalOrderMulticast: threads e travas
 
-Além desses dois pontos, o peer controla a rodada com `start_round`, `wait_all_ready`, `end_round`, `wait_complete` e `wait_acked`. O peer não importa `socket`, `reliability` nem `transport`, e `multicast.py` não importa `bank` nem `workload`. O próprio peer também recebe o seu comando pelo multicast e só o aplica quando ele é entregue, como os dos outros: não há atalho local que aplique antes.
+```mermaid
+flowchart LR
+  subgraph MAIN["thread principal do peer"]
+    API["multicast(cmd)<br/>end_round()"]
+  end
+  subgraph TOM["TotalOrderMulticast"]
+    LQ["LamportQueue da rodada<br/>relógio, fila (ts, ID), confirmações<br/>sempre sob self.cond"]
+    CB["_on_inner_deliver<br/>callback da camada FIFO"]
+    OUTQ[["fila de saída outq<br/>itens em ts crescente"]]
+    SND["Sender: thread de envio única<br/>sob sendLock"]
+  end
+  subgraph RFM["ReliableFifoMulticast (inner)"]
+    TX["multicast() / end_round()"]
+    RX["thread receptora<br/>segura roundLock"]
+  end
+  NET(("UDP 6789"))
+  APP["peer: on_deliver(sender, k, cmd)<br/>bank.apply"]
 
-**Por que isso prepara a Parte 3.** A aplicação depende só do contrato "chamo `multicast`, recebo `on_deliver` em alguma ordem". A Parte 3 pode trocar `ReliableFifoMulticast` por uma classe com a mesma interface e outra garantia de ordem, sem mexer em `bank.py`, `workload.py` nem no relatório, e repetir o mesmo experimento para comparar.
-
-## Por que as réplicas divergem
-
-**FIFO por remetente** garante: se um peer envia `m` e depois `m'`, toda réplica entrega `m` antes de `m'`. Não diz nada sobre uma mensagem de P0 e outra de P1. **Ordem total** garantiria que todas as réplicas entregam todas as mensagens na mesma ordem, e é isso que uma máquina de estados replicada precisa. A fila de hold-back da Parte 1 só ordena dentro de cada remetente, então cada réplica intercala os remetentes conforme a ordem em que as mensagens chegam.
-
-Exemplo com dois remetentes e três réplicas (modo `tanenbaum`, uma mensagem por peer, conta A começando em 1.000,00):
-
-```
-          P0                          P1                          P2
-   m0 = DEPOSITAR A 10000        m1 = JUROS A 100             (não envia)
-            │                           │                           │
-            ●  entrega m0 (local)       ●  entrega m1 (local)       │
-            │  A = 1.100,00             │  A = 1.010,00             │
-            │                           │                           │
-            │                           ├─────────── m1 ───────────►●
-            │                           │                           │  A = 1.010,00
-            ├─────────── m0 ───────────►●                           │
-            │                           │  A = 1.110,00             │
-            ●◄────────── m1 ────────────┤                           │
-            │  A = 1.111,00             │                           │
-            ├─────────── m0 ────────────┼──────────────────────────►●
-            │                           │                           │  A = 1.110,00
-            ▼                           ▼                           ▼
-     final 1.111,00              final 1.110,00              final 1.110,00
-```
-
-As três réplicas respeitam FIFO (cada remetente mandou uma mensagem só) e a Métrica 1 passa em todas. Mesmo assim P0 termina com outro saldo e outro `hash`. P2 concorda com P1 só porque `m1` chegou antes a ela; com outro atraso concordaria com P0.
-
-**A própria mensagem chega primeiro.** O peer envia o próprio `DATA` para o próprio IP, pelo UDP, como para os outros. No Docker o kernel entrega esse pacote pela rota local, sem passar pela `eth0`, e o `NETEM` só age no que sai pela `eth0`. Então o comando do próprio peer chega sem o atraso do netem, e o dos outros chega depois dele. No modo `tanenbaum` isso empurra a réplica 0 para "depósito antes dos juros" (1.111,00) e a réplica 1 para "juros antes do depósito" (1.110,00), e as outras réplicas caem de um lado ou do outro conforme o jitter. Com o simulador em software ([netsim.py](netsim.py)) é diferente: `netsim.send` atrasa também o envio para si mesmo, e a diferença de ordem vem só do jitter.
-
-Sem atraso e jitter, a rede do Docker local entrega quase tudo na ordem de envio e quase nada diverge. Por isso os cenários de divergência usam `NETEM` com atraso e jitter.
-
-## Como medir
-
-| Métrica | Onde | O que mede |
-|---|---|---|
-| 1. FIFO e perdas | `check_fifo_and_completeness` no comparisonServer; [tests/check_logs.py](tests/check_logs.py) | para cada remetente, a réplica entregou exatamente `0 .. nMsgs-1`, sem duplicata e em ordem crescente |
-| 2. Ordem total (métrica antiga) | `count_unordered_rounds` no comparisonServer | quantas posições dos logs diferem do log do peer 0 |
-| 3. Consistência das réplicas (#7) | `compare_replicas` no comparisonServer, a partir dos relatórios C2 | agrupa as réplicas pelo `hash`; por conta, a diferença de saldo entre os grupos (`max - min`); quantos `(remetente, seq)` tiveram resultado diferente entre as réplicas que os aplicaram. Imprime `CONSISTENT` ou `DIVERGENT` |
-
-A Métrica 2 mede ordem, não estado. Duas réplicas podem ter ordens diferentes e o mesmo saldo (por exemplo, os depósitos em B do modo `tanenbaum`), então uma Métrica 2 alta não prova divergência. Isso só a Métrica 3 mostra. O resultado esperado desta parte é Métrica 1 OK e Métrica 3 `DIVERGENT` na mesma rodada. A divergência é esperada e sai como `DIVERGENT`, nunca como `ERROR` ou `WARNING`.
-
-**Relatório da réplica (contrato C2).** Ao fim de cada rodada, cada peer monta:
-
-```json
-{"peer": 3,
- "log": [[0, 0], [2, 0], [0, 1]],
- "results": [[0, 0, "OK"], [2, 0, "RECUSADO"], [0, 1, "OK"]],
- "balances": {"A": "102010", "B": "95000"},
- "hash": "<sha256 hex>"}
+  API -- "(1) CMD ou TEND: stamp() e put sob self.cond" --> OUTQ
+  OUTQ -- "(2) um item por vez" --> SND
+  SND -- "(3) único chamador do FIFO interno" --> TX
+  TX --> NET
+  NET --> RX
+  RX -- "(4) DATA com C5, FIFO por remetente" --> CB
+  CB -- "(5) observe, on_cmd, on_tack, on_tend, pop_deliverable" --> LQ
+  CB -- "(6) TACK: stamp() e put, nunca envia" --> OUTQ
+  CB -- "(7) comandos liberados, fora de self.cond" --> APP
 ```
 
-- `log`: `(remetente, seq)` na ordem em que a réplica aplicou;
-- `results`: o resultado de cada comando, na mesma ordem;
-- `balances`: saldos em centavos, como string, porque o XML-RPC só tem inteiro de 32 bits;
-- `hash`: `sha256(json.dumps({conta: saldo}, sort_keys=True, separators=(',', ':')))`, o mesmo em qualquer máquina para o mesmo estado.
+- **Uma fila de saída e uma única thread de envio.** Só a thread `Sender` chama `multicast()` e `end_round()` da camada FIFO interna. O contador `nextSeq` da camada FIFO não tem trava, e `netsim.send` pode dormir; com um único chamador, nem um nem outro é problema.
+- **Carimbo e enfileiramento juntos.** Cada CMD, TACK e TEND recebe o `ts` (`stamp()`) sob `self.cond`, no mesmo trecho em que entra na fila. Como a fila é FIFO, cada peer põe as suas mensagens no canal em ordem crescente de `ts`, a hipótese do passo 1 da prova.
+- **A thread receptora nunca envia.** O callback roda na thread receptora da camada FIFO, que segura a trava da rodada (`roundLock`). Ele só atualiza a `LamportQueue` e enfileira o TACK.
+- **Entrega à aplicação fora da trava da camada.** Os comandos liberados por `pop_deliverable()` são passados ao `on_deliver` do peer depois de soltar `self.cond`, ainda na thread receptora e em ordem total.
+- **O END interno é um item especial da fila**, pedido só quando as condições de [Fim da rodada](#fim-da-rodada) valem.
+- **Ordem das travas:** `sendLock` antes das travas da camada FIFO; `sendLock` antes de `self.cond`; `roundLock` antes de `self.cond`. Ninguém chama a camada FIFO segurando `self.cond`. `start_round` segura `sendLock` ao trocar de rodada, e a thread de envio descarta, com uma linha de log, um item que sobrou de uma rodada que terminou por timeout.
 
-O peer grava esse relatório em `logs/logfile<ID>-r<N>.json` (um arquivo por rodada), imprime `Replica <ID> round <N>: hash=<12 primeiros> A=<saldo> B=<saldo> recusados=<k>` e o envia ao comparisonServer com `submitLog(report)`. O comparisonServer tira do `log` do relatório a lista `(remetente, seq)` das Métricas 1 e 2 e, quando todos os peers da rodada mandaram relatório, calcula a Métrica 3 e imprime `=== Metric 3: Replica consistency ===`, `CONSISTENT` ou `DIVERGENT`, um grupo por `hash` com os saldos, `Balance diff: A=<centavos> B=<centavos>` e `Commands with different results: <k>`. O `submitLog` continua aceitando a lista antiga `[(remetente, seq), ...]`; nesse caso só as Métricas 1 e 2 são calculadas. O `logs/logfile<ID>.log` (lista `(remetente, seq)` da última rodada) continua existindo porque o `check_logs.py` o lê.
+## Considerações sobre garantia de consistência
 
-O `log` e os `results` do relatório só têm as entregas da rodada da réplica: o peer zera o banco antes de entrar numa rodada nova, e uma entrega atrasada da rodada anterior que chegue nesse intervalo é ignorada (linha `Message k from process s of round R ignored: replica is in round N`).
+### O argumento
 
-## Como rodar localmente
+O banco é uma **máquina de estados replicada**: toda réplica começa a rodada no mesmo estado (A e B com `100000` centavos), e `Bank.apply` é determinístico e só usa inteiros. Se todas as réplicas aplicarem os mesmos comandos na mesma ordem, terminam no mesmo estado, com o mesmo `hash`, em qualquer máquina.
 
-Precisa de Docker com Compose v2. O `python3` do host roda os testes e o `check_logs.py`, só com a biblioteca padrão.
+A camada FIFO confiável da Parte 2 já garantia **os mesmos comandos** em toda réplica (sem perda nem duplicata). Faltava **a mesma ordem**. O multicast totalmente ordenado garante exatamente isso ([Por que é correto](#por-que-é-correto)), e essa ordem única respeita a ordem de envio de cada peer. Para as operações que passam pelo multicast, o resultado é **consistência sequencial** (Tanenbaum & van Steen, Cap. 7): tudo se passa como se as operações de todos os peers fossem executadas numa única sequência, igual para todas as réplicas, em que as operações de cada peer aparecem na ordem em que ele as emitiu.
 
-Testes de unidade, sem rede e sem Docker:
+Não é uma garantia probabilística. A FIFO também pode terminar consistente, quando a rede entrega na ordem certa ou os comandos trocados comutam, mas a ordem total termina consistente porque a regra de entrega não deixa outra possibilidade.
 
-```bash
-python -m unittest discover tests
+### A evidência
+
+Experimento: [scripts/run_experiments.sh](scripts/run_experiments.sh) no commit `4b1cef1`, com a árvore limpa (o cabeçalho de cada arquivo registra `commit 4b1cef1 clean`), em 2026-12-11. Docker Compose, `N_PEERS=3`, `WORKLOAD_SEED=42`. Cada cenário roda uma vez com `ORDERING=fifo` e uma com `ORDERING=total`; **só `ORDERING` muda**. Nos 6 arquivos o script saiu com código 0, a Métrica 1 deu `OK` nos 3 peers em todas as rodadas, o `check_logs.py` achou 0 violações de FIFO e não houve linha `ERROR`, `WARNING` nem `giving up`. Resumo completo em [docs/evidencias/parte3-resumo.md](docs/evidencias/parte3-resumo.md).
+
+| Cenário | NETEM | Carga | `AUTO_ROUNDS` | Saídas |
+|---|---|---|---|---|
+| sem-netem | vazio | `random` | `20,20,20` | [fifo](docs/evidencias/parte3/parte3-fifo-sem-netem.txt), [total](docs/evidencias/parte3/parte3-total-sem-netem.txt) |
+| netem | `delay 50ms 40ms loss 5%` | `random` | `20,20,20` | [fifo](docs/evidencias/parte3/parte3-fifo-netem.txt), [total](docs/evidencias/parte3/parte3-total-netem.txt) |
+| tanenbaum | `delay 50ms 40ms` | `tanenbaum` | `1,1,1,1,1` | [fifo](docs/evidencias/parte3/parte3-fifo-tanenbaum.txt), [total](docs/evidencias/parte3/parte3-total-tanenbaum.txt) |
+
+**Tabela de consistência (Métrica 3)** e posições fora de ordem em relação ao peer 0 ("Found N unordered", a Métrica 2):
+
+| Cenário | Ordering | Rodadas × cmds/peer | CONSISTENT | DIVERGENT | Maior Balance diff (centavos) | Found N unordered (por rodada; soma) | Comandos com resultado diferente (por rodada) |
+|---|---|---|---:|---:|---|---|---|
+| sem-netem | fifo | 3 × 20 | 3 | 0 | `A=0 B=0` | 0, 0, 2; soma 2 | 0, 0, 0 |
+| sem-netem | total | 3 × 20 | 3 | 0 | `A=0 B=0` | 0, 0, 0; soma 0 | 0, 0, 0 |
+| netem | fifo | 3 × 20 | 0 | 3 | `A=11979 B=32991` (rodada 3) | 56, 57, 59; soma 172 | 0, 0, 7 |
+| netem | total | 3 × 20 | 3 | 0 | `A=0 B=0` | 0, 0, 0; soma 0 | 0, 0, 0 |
+| tanenbaum | fifo | 5 × 1 | 0 | 5 | `A=100 B=0` (todas as rodadas) | 3, 2, 3, 3, 3; soma 14 | 0, 0, 0, 0, 0 |
+| tanenbaum | total | 5 × 1 | 5 | 0 | `A=0 B=0` | 0, 0, 0, 0, 0; soma 0 | 0, 0, 0, 0, 0 |
+
+O mesmo cenário do livro, nas duas camadas:
+
+![run_scenario com ORDERING=fifo e carga tanenbaum: Métrica 3 DIVERGENT](docs/img/02-fifo-tanenbaum-divergent.png)
+
+*Figura 2 — `ORDERING=fifo`, carga `tanenbaum`, `delay 50ms 40ms`: Métrica 1 OK e Métrica 3 `DIVERGENT` (`Balance diff: A=100 B=0`).*
+
+![run_scenario com ORDERING=total e carga tanenbaum: Métrica 3 CONSISTENT](docs/img/03-total-tanenbaum-consistent.png)
+
+*Figura 3 — o mesmo cenário com `ORDERING=total`: Métrica 3 `CONSISTENT` e `Found 0 unordered message rounds`.*
+
+**Tabela de custo (Métrica 4)**, resumida por cenário. Cada célula é o **intervalo mínimo–máximo** entre as rodadas do cenário (um valor só quando todas as rodadas deram o mesmo). A tabela rodada a rodada está em [parte3-resumo.md](docs/evidencias/parte3-resumo.md#tabela-2--custo-métrica-4).
+
+| Cenário | Ordering | cmds/rodada | datagrams/rodada | per_cmd | lat_p50_ms | lat_p95_ms | lat_max_ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| sem-netem | fifo | 60 | 399 | 6.65 | 0 | 1 | 2–3 |
+| sem-netem | total | 60 | 1136–1137 | 18.93–18.95 | 1 | 1–5 | 2–10 |
+| netem | fifo | 60 | 411–422 | 6.85–7.03 | 0 | 0–1 | 0–2 |
+| netem | total | 60 | 1190–1199 | 19.83–19.98 | 227–339 | 401–516 | 505–550 |
+| tanenbaum | fifo | 3 | 54 | 18.00 | 0–1 | 0–1 | 0–1 |
+| tanenbaum | total | 3 | 108 | 36.00 | 107–150 | 137–168 | 137–168 |
+
+`datagrams` soma, nos 3 peers, os READY/DATA/END enviados pela primeira vez, os ACKs da camada confiável e as retransmissões; `per_cmd = datagrams / cmds`; `lat_*` são percentis do tempo entre o `multicast` de um comando e a sua aplicação na própria réplica (contrato C6).
+
+### Leitura
+
+- **Mesma semente, mesma rede, só muda `ORDERING`.** Com atraso (`netem` e `tanenbaum`), a FIFO divergiu em todas as 8 rodadas: no `netem` a maior diferença foi `A=11979 B=32991` centavos, com 7 comandos de resultado diferente na rodada 3 (saques aceitos numa réplica e recusados em outra); no `tanenbaum`, `A=100 B=0` em todas as 5 rodadas, os R$ 1,00 do exemplo do livro. A ordem total terminou `CONSISTENT` em **11 de 11** rodadas dos três cenários, com `Balance diff: A=0 B=0` e `Found 0 unordered message rounds` em todas.
+- **FIFO sem netem: consistente por acaso de tempo.** Sem atraso, a rede local do Docker entrega quase tudo na ordem de envio, e as 3 rodadas FIFO terminaram `CONSISTENT`. Mesmo assim, na rodada 3 a Métrica 2 achou 2 posições fora de ordem (`Found 2 unordered message rounds`) e a Métrica 3 deu `CONSISTENT`, com 0 comandos de resultado diferente: as réplicas aplicaram comandos em ordens diferentes, e os comandos trocados comutavam. Com outros comandos, ou outro atraso, a mesma troca divergiria.
+- **Ordem total: consistente por garantia.** Na ordem total a Métrica 2 deu 0 em todas as rodadas: as réplicas não só terminaram iguais, aplicaram exatamente a mesma sequência, com e sem atraso e perda.
+
+### O preço da garantia
+
+A consistência sequencial custa **mensagens** e **latência**.
+
+**Mensagens.** Pelo contrato C6, numa rodada com N peers e n comandos por peer, cada peer envia pela primeira vez:
+
+| Ordering | READY/DATA/END enviados por peer | Valor com N=3, n=20 | Medido (`data sent` em todas as linhas `Round N finished`) |
+|---|---|---:|---|
+| fifo | `N·(n + 2)` | 66 | 66 |
+| total | `N·(N·n + 3)` | 189 | 189 |
+
+Na FIFO cada comando vira N datagramas de DATA; na ordem total vira N (o CMD) mais N para cada um dos N−1 TACKs, ou seja, o número de DATA por comando cresce com N², e cada DATA tem o seu ACK. Medido sem netem, o custo foi de **6.65 datagramas por comando na FIFO e 18.93–18.95 na ordem total**; com `delay 50ms 40ms loss 5%`, 6.85–7.03 × 19.83–19.98. No `tanenbaum`, com 1 comando por peer, o READY e o END de cada rodada pesam mais: 18.00 × 36.00.
+
+**Latência.** Na FIFO, o peer aplica o próprio comando assim que a cópia que enviou a si mesmo volta, sem esperar ninguém: `lat_max_ms` ficou entre 0 e 3 ms em todas as rodadas FIFO. Na ordem total, o próprio comando só é aplicado quando chegam os TACKs dos outros N−1 peers, e cada TACK depende de uma ida (o CMD) e de uma volta (o TACK) pela rede. Sem netem isso quase não aparece (`lat_max_ms` até 10); com `delay 50ms 40ms loss 5%`, a mediana ficou entre 227 e 339 ms e o máximo entre 505 e 550 ms; no `tanenbaum` (`delay 50ms 40ms`), mediana entre 107 e 150 ms.
+
+![run_scenario com ORDERING=total, delay 50ms 40ms loss 5%: CONSISTENT e Métrica 4](docs/img/04-total-netem-metric4.png)
+
+*Figura 4 — `ORDERING=total` com `delay 50ms 40ms loss 5%`: Métrica 3 `CONSISTENT` e a linha `Metric 4 (cost)` de cada rodada.*
+
+**Outras abordagens** (não implementadas aqui; comparação qualitativa com o Cap. 5 e o Cap. 7):
+
+- **Sequenciador central**: cada comando custa o comando mais um número de ordem difundido pelo sequenciador, ou seja, as mensagens crescem com N e não com N². A entrega espera só o sequenciador, não todos os peers. Em troca, o sequenciador é um ponto único de falha e um gargalo, e substituí-lo exige um algoritmo de eleição.
+- **ISIS**: também da ordem de N mensagens por comando, sem processo especial, mas com três etapas por comando (envio, propostas e decisão), o que aumenta a latência, e com a mesma dependência de todos os peers responderem.
+- **Consistência mais fraca (Cap. 7)**: ordem causal, ou deixar comandos que comutam (como dois `DEPOSITAR`) fora da ordem total, coordenaria menos e custaria menos. Mas `DEPOSITAR` e `JUROS` na mesma conta não comutam e não têm relação causal entre si, então só uma ordem total resolve o exemplo do livro.
+
+### O que a garantia não cobre
+
+- **Falha ou parada de um peer.** A regra exige a confirmação dos N peers. Se um peer para, nenhum CMD a partir daí completa as confirmações, e a entrega trava em todas as réplicas até o `ROUND_TIMEOUT_S`. Não há detector de falhas, troca de grupo nem recuperação.
+- **N fixo.** O grupo tem tamanho `N_PEERS` desde a partida; ninguém entra nem sai durante o experimento.
+- **ID pela posição na lista do GroupMngr.** O desempate usa o ID do peer, que é a posição dele na lista do GroupMngr; se a lista mudar de ordem entre rodadas, o mesmo processo pode receber outro ID. Um ID estável continua pendente desde a Parte 2.
+- **Sem autenticação.** Quem alcançar a porta UDP 6789 pode forjar CMD, TACK ou TEND, e um TACK forjado pode liberar a entrega antes da hora. O JSON validado impede execução de código, não mensagens falsas.
+- **Leituras.** A consulta de saldo é leitura local da réplica e não passa pelo multicast, então pode ver um estado que ainda não tem os comandos mais recentes. A consistência sequencial vale para as operações enviadas por multicast.
+
+## Como verificamos que os testes testam
+
+`python3 -m unittest discover tests` roda **180 testes**, todos OK, sem rede e sem Docker.
+
+![Saída de python3 -m unittest discover tests: 180 testes, OK](docs/img/01-testes.png)
+
+*Figura 5 — `python3 -m unittest discover tests`: `Ran 180 tests`, `OK`.*
+
+Os testes da ordem total:
+
+- [tests/test_total_order.py](tests/test_total_order.py) testa a `LamportQueue` isolada: regra do relógio, desempate por ID, exigência das N confirmações, TACK antes do CMD, bloqueio no início da fila, duplicatas e o cenário do livro. O teste principal é uma **simulação de 3 processos com canais FIFO e entrega em ordem aleatória, em 200 sementes**: em todas, todas as réplicas entregam os mesmos CMDs na mesma ordem `(ts, remetente)`.
+- [tests/test_total_order_multicast.py](tests/test_total_order_multicast.py) testa a camada com threads: `ts` crescente na fila de saída com a thread principal e a receptora enfileirando ao mesmo tempo, END interno só depois dos TENDs e TACKs, mensagens malformadas descartadas, entregas atrasadas de outra rodada ignoradas, e 3 instâncias numa rede falsa em memória, com atraso aleatório e FIFO por canal, terminando com logs e saldos idênticos.
+- [tests/test_cost.py](tests/test_cost.py) testa a linha da Métrica 4 (somas, percentis, `per_cmd` com 2 casas, relatório sem `stats`).
+
+Um teste que passa não prova nada se também passaria com o código errado. Por isso, **durante o desenvolvimento, fizemos mutações**: alteramos uma cópia do código para quebrar uma parte da regra e rodamos o teste correspondente contra a cópia. As mutações registradas no [CHANGES.md](CHANGES.md):
+
+| Mutação (feita durante o desenvolvimento) | Teste | Resultado com a mutação |
+|---|---|---:|
+| `total_order.py`: desempate pela ordem de chegada no lugar do ID do remetente | simulação das 200 sementes | réplicas divergentes em 186 de 200 sementes |
+| `total_order.py`: entrega com menos que N confirmações | simulação das 200 sementes | réplicas divergentes em 162 de 200 sementes |
+| `total_order_multicast.py`: `stamp()` separado do enfileiramento | ordem da fila de saída (`TestQueueOrder`) | falhou em 10 de 10 execuções |
+
+Os números são do histórico do projeto, registrados no [CHANGES.md](CHANGES.md) (entradas da Parte 3 #2 e das correções da revisão); não são saída de um teste versionado.
+
+## Como rodar
+
+Precisa de Docker com Compose v2 e de `python3` no host (só a biblioteca padrão, para os testes e o `check_logs.py`).
+
+**Testes:**
+
+```sh
+python3 -m unittest discover tests
 ```
 
-Modo automático: `AUTO_ROUNDS` é a lista de rodadas, com o número de mensagens por peer em cada uma.
+**Um cenário local** (GroupMngr, comparisonServer e N peers no Compose):
 
-```bash
-rm -rf logs && mkdir logs
-AUTO_ROUNDS=20 timeout 180 docker compose up --build --exit-code-from comparison
-docker compose down
+```sh
+ORDERING=total N_PEERS=3 AUTO_ROUNDS=20,20,20 scripts/run_scenario.sh "delay 50ms 40ms loss 5%"
 ```
 
-Cenários com [scripts/run_scenario.sh](scripts/run_scenario.sh). O primeiro argumento é o `NETEM`:
-
-```bash
-# confiabilidade e FIFO com perda e atraso
-AUTO_ROUNDS=20,20 scripts/run_scenario.sh "delay 20ms 10ms loss 10%"
-
-# divergência: exemplo do Tanenbaum, 5 rodadas de 1 mensagem por peer
-WORKLOAD=tanenbaum AUTO_ROUNDS=1,1,1,1,1 scripts/run_scenario.sh "delay 50ms 40ms"
-```
-
-O script apaga e recria `logs/`, sobe o Compose, roda o `check_logs.py` e procura `ERROR` e `WARNING` nas saídas de todas as rodadas. Ele só sai com 0 se as três coisas passarem. No fim ele chama `docker compose down`, que apaga a saída dos contêineres, mas os relatórios ficam em `logs/`. Para ver o `hash` e os saldos de cada réplica, por rodada:
-
-```bash
-python3 - <<'EOF'
-import glob, json, re
-def chave(f):
-    peer, rodada = map(int, re.search(r'logfile(\d+)-r(\d+)\.json$', f).groups())
-    return (rodada, peer)
-for f in sorted(glob.glob('logs/logfile*-r*.json'), key=chave):
-    r = json.load(open(f))
-    print(f, r['hash'][:12], r['balances'])
-EOF
-```
-
-Modo interativo: `docker compose up --build -d groupmngr peer` e depois `docker compose run --rm --use-aliases comparison`. Digite o número de mensagens por peer em cada rodada e `0` para encerrar. Nesse modo o comparisonServer ainda não espera os N peers se registrarem (#9). Espere todos subirem antes de digitar.
-
-Variáveis do experimento (repassadas pelo [docker-compose.yml](docker-compose.yml)):
+O argumento é o `NETEM` (`""` = rede sem atraso nem perda). O script apaga e recria `logs/`, sobe o Compose, imprime as Métricas 1 a 4 de cada rodada, roda o `check_logs.py`, procura `ERROR` e `WARNING` em todas as rodadas e derruba os contêineres no fim. Os relatórios de cada réplica ficam em `logs/logfile<ID>-r<rodada>.json`.
 
 | Variável | Padrão | Efeito |
 |---|---|---|
-| `AUTO_ROUNDS` | vazio (interativo) | rodadas automáticas, ex.: `20` ou `20,20` |
+| `ORDERING` | `fifo` | `fifo` (Parte 2) ou `total` (Lamport) |
 | `N_PEERS` | 6 | número de peers (réplicas) |
-| `WORKLOAD` | `random` | `random` ou `tanenbaum`; outro valor faz o peer sair na partida com mensagem |
-| `WORKLOAD_SEED` | 42 | semente do modo `random` (a mesma em todos os peers) |
-| `NETEM` | vazio | parâmetros do `tc netem`, ex.: `"delay 50ms 40ms"`, `"loss 10%"` |
-| `LOSS_RATE` | 0 | `netsim.py`: probabilidade de descartar cada envio (0 a 1) |
-| `DELAY_MS`, `JITTER_MS` | 0, 0 | `netsim.py`: atraso fixo e variação uniforme de ± `JITTER_MS` |
-| `RETRANS_TIMEOUT_MS`, `MAX_RETRIES`, `ROUND_TIMEOUT_S` | 200, 100, 120 | retransmissão, desistência e teto da rodada |
+| `AUTO_ROUNDS` | vazio (modo interativo) | rodadas e comandos por peer, ex.: `20,20,20` |
+| `WORKLOAD` | `random` | `random` ou `tanenbaum` |
+| `WORKLOAD_SEED` | 42 | semente da carga `random`, a mesma em todos os peers |
+| `NETEM` | vazio | parâmetros do `tc netem` no UDP entre peers |
 
-`NETEM` e `netsim` são dois jeitos de estragar a rede. Use um ou outro, não os dois juntos.
+**A matriz de experimentos** (os 3 cenários, com `fifo` e `total`):
 
-- **`NETEM`** age no kernel do contêiner, só no UDP com destino à porta 6789 (filtro `u32`), e não afeta ARP nem XML-RPC. Atinge `DATA`, `READY`, `END`, ACK e retransmissões, mas não a mensagem do peer para si mesmo. Um `NETEM` inválido faz o contêiner sair com erro.
-- **`LOSS_RATE`/`DELAY_MS`/`JITTER_MS`** agem dentro do processo, em `netsim.send`. Valem para `DATA`, `READY`, `END` e retransmissões, inclusive para si mesmo, mas não para o ACK, que é enviado direto. Funcionam fora do Linux.
+```sh
+sh scripts/run_experiments.sh
+```
 
-## Execução em máquinas diferentes
+Exige a árvore do git limpa (aborta antes de qualquer cenário se `git status --porcelain` não estiver vazio), para que o cabeçalho de cada evidência registre `clean`. Grava as saídas em `/tmp` e só as move para [docs/evidencias/parte3/](docs/evidencias/parte3/) no fim.
 
-O sistema precisa rodar em máquinas separadas (nuvem), não só no Compose local. Por isso nenhum IP ou endereço pode ficar fixo no código, e nada pode depender do IP de origem de um pacote.
+![docker compose ps com os 5 contêineres](docs/img/06-containers.png)
 
-**Topologia.** O GroupMngr e o comparisonServer podem ficar na mesma máquina ou em máquinas separadas. Cada peer precisa de uma máquina, porque as portas do peer são as mesmas para todos (o multicast envia para `(ip, 6789)` e o `start` vai para `(ip, 5679)`) e porque o GroupMngr identifica o peer pelo IP: dois peers no mesmo IP viram uma entrada só. Com `AUTO_ROUNDS`, o comparisonServer espera até 60 s que os N peers se registrem no GroupMngr antes de chamar `start` em cada um; por isso os dois servidores podem subir primeiro e os peers depois. No modo interativo ele ainda não espera (#9): digite o número de mensagens só depois que todos os peers subirem.
+*Figura 6 — `docker compose ps` com `N_PEERS=3`: GroupMngr, comparisonServer e 3 peers.*
 
-**Scripts e guia (#16).** Fora do Compose, em uma máquina ou em várias, o passo a passo está em [docs/execucao-distribuida.md](docs/execucao-distribuida.md). [scripts/run_servers.sh](scripts/run_servers.sh) constrói a imagem `mpcomm-parte2` e sobe o GroupMngr e o comparisonServer com `docker run --network host`. [scripts/run_peer.sh](scripts/run_peer.sh) sobe um peer por máquina, também com `--network host` (a porta UDP 6789 é a do host). Os dois saem com `ERROR:` se faltar `SERVER_ADDR` ou `GROUPMNGR_ADDR`, e repassam `N_PEERS`, `WORKLOAD` e `WORKLOAD_SEED`, que precisam ser iguais em todas as máquinas. `NETEM` no peer funciona, mas com `--network host` altera a interface do host (`NETEM_IFACE`, padrão `eth0`), e o script avisa antes. Uma prova local com servidores e um peer na mesma máquina (`N_PEERS=1`, loopback) está em [docs/evidencias/parte2-host-network.txt](docs/evidencias/parte2-host-network.txt).
+**Máquinas diferentes.** [scripts/run_servers.sh](scripts/run_servers.sh) sobe o GroupMngr e o comparisonServer, e [scripts/run_peer.sh](scripts/run_peer.sh) sobe um peer por máquina, os dois com `docker run --network host`. Nenhum endereço é fixo: `SERVER_ADDR` e `GROUPMNGR_ADDR` são obrigatórios.
 
-**Portas a liberar na entrada:**
+```sh
+# na máquina dos servidores
+SERVER_ADDR=<endereço-dos-servidores> GROUPMNGR_ADDR=<endereço-dos-servidores> \
+  N_PEERS=3 AUTO_ROUNDS=20,20,20 ORDERING=total sh scripts/run_servers.sh
 
-| Máquina | Porta | Uso |
-|---|---|---|
-| comparisonServer | TCP 5678 | `submitLog` dos peers |
-| cada peer | TCP 5679 | `start` do comparisonServer |
-| GroupMngr | TCP 5680 | `register`, `list`, `unregister`, `stop` |
-| cada peer | UDP 6789 | multicast entre peers (`READY`, `DATA`, `END`, ACK) |
+# em cada máquina de peer (um peer por máquina)
+SERVER_ADDR=<endereço-dos-servidores> GROUPMNGR_ADDR=<endereço-dos-servidores> \
+  N_PEERS=3 ORDERING=total sh scripts/run_peer.sh
+```
 
-**Configuração (contrato C4, #15).** A configuração é 100% por variáveis de ambiente:
-
-| Variável | Tipo | Padrão |
-|---|---|---|
-| `SERVER_ADDR` | obrigatória | — (endereço do comparisonServer) |
-| `GROUPMNGR_ADDR` | obrigatória | — (endereço do GroupMngr) |
-| `N_PEERS` | opcional | 6 |
-| `SERVER_PORT`, `PEER_TCP_PORT`, `GROUPMNGR_TCP_PORT`, `PEER_UDP_PORT` | opcionais | 5678, 5679, 5680, 6789 |
-| `PEER_ADVERTISE_IP` | opcional | IP que o peer registra no GroupMngr, quando definido |
-| `PEER_IP_MODE` | opcional | `public` (consulta `api.ipify.org`) ou `local` (IP da própria máquina ou contêiner) |
-
-[constMP.py](constMP.py) lê tudo do ambiente. Endereço ausente ou em branco vira `None`, e o import não falha (os testes importam o módulo sem as variáveis). Cada programa chama `constMP.check_required(...)` ao começar: o comparisonServer e o peer exigem `SERVER_ADDR` e `GROUPMNGR_ADDR` e saem com `ERROR: required environment variable(s) not set: ...` se faltar alguma; o peer faz isso no começo de `main()`, antes de abrir as portas. O GroupMngr só escuta e não exige endereço. [netconfig.py](netconfig.py) escolhe o IP que o peer registra: `PEER_ADVERTISE_IP`, se definida; senão `PEER_IP_MODE=public` (padrão, consulta o ipify) ou `local` (nome da máquina). Outro valor de `PEER_IP_MODE` encerra o peer com `ERROR:`. Na AWS, o IP público da VM recebe o UDP (o provedor traduz 1:1 para o IP privado, com a porta liberada no security group) e é o único que funciona entre regiões; o IP privado em `PEER_ADVERTISE_IP` só serve com todas as VMs na mesma VPC. Atrás de um NAT doméstico ou compartilhado, o IP público não recebe o UDP dos outros peers.
-
-**IP público × privado e o ACK casado por ID (#12).** O peer registra um IP no GroupMngr (por padrão o público) e os outros enviam para esse IP. Numa nuvem, esse IP não é necessariamente o IP de origem que os outros veem nos pacotes dele. A máquina costuma conhecer só o IP privado, o provedor traduz o endereço (NAT), e o tráfego dentro da mesma rede privada, ou um contêiner atrás da ponte do Docker, pode aparecer com outro endereço.
-
-Antes da #12 o ACK era casado pelo IP de origem do pacote: a pendência era guardada com o IP de destino registrado (`pending_key(dest, msg)`), e o ACK era procurado com o IP de quem o enviou (`key_from_ack(ack, addr[0])`). Se os dois diferissem, o ACK chegava mas não casava com nada. O remetente retransmitia até `MAX_RETRIES`, imprimia `ERROR: giving up on ...` e a rodada terminava lenta e com erro, embora a mensagem tivesse sido entregue. A resposta também era endereçada pelo IP de origem, `(addr[0], 6789)`.
-
-Agora o ACK é casado pelo ID de quem confirma, o campo `acker` que a mensagem já carrega (`["ACK", rodada, acker, tipo, remetente, seq]`): `handleAck` procura a pendência com `peerAddrs[acker]`, o IP registrado desse peer na lista da rodada. O ACK vai para `peerAddrs[remetente]`, não para o IP de origem do pacote. Um ACK com `acker` fora da lista é descartado, e uma mensagem de remetente fora da lista fica sem ACK; os dois casos imprimem o motivo. Os testes em [tests/test_multicast.py](tests/test_multicast.py) simulam um pacote vindo de um IP diferente do registrado.
-
-## Resultados
-
-Docker Compose, 6 peers, `WORKLOAD_SEED=42`, commit `1297929` com a árvore limpa (o cabeçalho de cada arquivo traz o commit e o comando). Em todos os cenários o script saiu com código 0, a Métrica 1 passou nos 6 peers em todas as rodadas, o `check_logs.py` terminou OK e não houve linha `ERROR`, `WARNING` nem `giving up`. O resumo está em [parte2-resumo.md](docs/evidencias/parte2-resumo.md).
-
-| Cenário | Arquivo | Rodadas × msgs | Métrica 2 | Métrica 3 |
-|---|---|---|---|---|
-| sem netem, `random` | [parte2-sem-netem.txt](docs/evidencias/parte2-sem-netem.txt) | 3 × 20 | 2, 4, 2 | 3 de 3 `CONSISTENT` |
-| `delay 50ms 40ms loss 5%`, `random` | [parte2-netem.txt](docs/evidencias/parte2-netem.txt) | 3 × 20 | 120, 118, 118 | 3 de 3 `DIVERGENT` |
-| `delay 50ms 40ms`, `tanenbaum` | [parte2-tanenbaum.txt](docs/evidencias/parte2-tanenbaum.txt) | 5 × 1 | 6 em todas | 4 de 5 `DIVERGENT` |
-| `delay 20ms 10ms loss 10%`, `random` | [parte2-ack-id.txt](docs/evidencias/parte2-ack-id.txt) | 2 × 20 | 120, 120 | 2 de 2 `DIVERGENT` |
-
-Sem netem, a rede local entrega quase tudo na ordem de envio: a Métrica 2 marcou poucas posições, e os saldos coincidiram nas três rodadas (`Balance diff: A=0 B=0`).
-
-Com atraso e 5% de perda, a Métrica 1 continuou OK e as três rodadas divergiram: `Balance diff` de `A=35930 B=13582`, `A=15134 B=33951` e `A=15330 B=25910` centavos, com 9, 15 e 11 comandos de resultado diferente entre réplicas (um `SACAR` aceito numa réplica e recusado em outra). Cada peer fez de 6 a 17 retransmissões por rodada e reteve de 12 a 38 mensagens na fila FIFO.
-
-No cenário de Tanenbaum, quatro das cinco rodadas terminaram com `Balance diff: A=100 B=0` e 0 comandos de resultado diferente: o depósito e os juros devolvem `OK` em toda réplica, e só a ordem muda o saldo, em 100 centavos. A rodada 4 terminou `CONSISTENT`.
-
-O último cenário é o critério da #12: com 10% de perda, de 16 a 35 retransmissões por peer e rodada, todas confirmadas, sem `giving up`.
+`ORDERING`, `N_PEERS`, `WORKLOAD` e `WORKLOAD_SEED` precisam ser iguais em todos os peers. Os servidores não leem `ORDERING`; ele é repassado só para ficar registrado no contêiner. Portas a liberar: **TCP 5678** (comparisonServer), **TCP 5679** (cada peer), **TCP 5680** (GroupMngr) e **UDP 6789** (multicast entre peers). O passo a passo está em [docs/execucao-distribuida.md](docs/execucao-distribuida.md), escrito na Parte 2: desde a Parte 3 a imagem se chama `mpcomm-parte3`, e o `run_peer.sh` a constrói sozinho.
 
 ## Demonstração na nuvem
 
-Executado na AWS (Learner Lab) com o código de `origin/main` (`480815a`, que contém a #12). Quatro VMs `t3.micro` com Amazon Linux 2023 e `--network host`: os servidores e os peers 1 e 2 em us-east-1, o peer 0 em us-west-2. `N_PEERS=3`, `PEER_IP_MODE=public`, `WORKLOAD_SEED=42`; os servidores e os peers se acharam só pelos IPs públicos. A saída do comparisonServer está em [parte2-nuvem.txt](docs/evidencias/parte2-nuvem.txt).
+PENDENTE_NUVEM
 
-| Cenário | Rodadas × msgs | Métrica 1 | Métrica 2 | Métrica 3 |
-|---|---|---|---|---|
-| `WORKLOAD=tanenbaum` | 5 × 1 | OK nos 3 peers em todas | 0, 0, 2, 0, 2 | 5 de 5 `CONSISTENT` (`A=111000 B=100100`) |
-| `WORKLOAD=random` | 2 × 20 | OK nos 3 peers em todas | 39, 44 | 2 de 2 `DIVERGENT` |
+![Instâncias EC2 em us-east-1 e us-west-2](docs/img/07-nuvem-instancias.png)
 
-Entre regiões, sem netem, o protocolo entregou tudo: cada log teve as 3 ou as 60 mensagens esperadas, sem falta, duplicata ou violação de FIFO.
+*Figura 7 — instâncias EC2 da demonstração, em us-east-1 e us-west-2.*
 
-No `random`, as duas rodadas divergiram e a divisão seguiu a geografia: a réplica de us-west-2 (peer 0) ficou num grupo e as duas de us-east-1 (peers 1 e 2) no outro. `Balance diff`: `A=94 B=1920` na primeira rodada e `A=1913 B=0` na segunda, com 0 comandos de resultado diferente; só a posição dos `JUROS` entre os outros comandos mudou o saldo.
+## Notas de medição
 
-No `tanenbaum` as cinco rodadas foram `CONSISTENT`, com `A=111000` em todas as réplicas, ou seja, `(100000 + 10000) × 1,01`: o depósito do peer 0 chegou antes dos juros do peer 1 em todas as réplicas. Divergir nesse cenário depende de as duas mensagens se cruzarem no caminho. No Compose com `delay 50ms 40ms` isso aconteceu em 4 de 5 rodadas ([Resultados](#resultados)); nesta execução na nuvem, não aconteceu.
-
-O roteiro está em [docs/execucao-distribuida.md](docs/execucao-distribuida.md). Antes da nuvem, os scripts foram provados localmente com `--network host` e um peer ([parte2-host-network.txt](docs/evidencias/parte2-host-network.txt)).
-
-## Melhorias do código-base
-
-O registro completo, com o que era, por que era problema e o que mudou, está em [CHANGES.md](CHANGES.md). Já feitas na Parte 2:
-
-- **Camadas (#3).** O peer misturava orquestração, sockets, threads e protocolo no mesmo arquivo, o que acoplava a aplicação ao FIFO. O protocolo de entrega foi movido sem mudança de comportamento para [multicast.py](multicast.py) (`ReliableFifoMulticast`), com a interface `multicast`/`on_deliver`. `get_public_ip` foi para [netconfig.py](netconfig.py). O peer não importa mais `socket` nem `reliability`.
-- **JSON no lugar de `pickle` (#2).** `pickle.loads` sobre bytes da rede executa código arbitrário, e uma tupla mal formada só falhava lá dentro do protocolo. [transport.py](transport.py) codifica em JSON, valida tipo e número de campos de cada mensagem (uma mensagem inválida é descartada com aviso, sem derrubar a thread receptora) e recusa no envio uma mensagem maior que 1024 bytes, em vez de deixá-la chegar truncada. O `DATA` ganhou a 5ª posição, o `payload`.
-- **Banco (#4).** [bank.py](bank.py), lógica pura e só com inteiros: `apply` nunca lança exceção, e `state_hash` segue o C2.
-- **Carga (#6).** [workload.py](workload.py), lógica pura: modos `random` (reproduzível por semente, rodada e peer) e `tanenbaum`.
-- **Peer como réplica (#5).** O peer aplica cada entrega no banco, sob uma trava própria. O estado é zerado antes de cada rodada, e uma entrega atrasada da rodada anterior é ignorada em vez de cair no banco já zerado. O relatório C2 é gravado por rodada em `logfile<ID>-r<N>.json` e enviado ao comparisonServer por `submitLog`. Um `WORKLOAD` inválido encerra o peer na partida.
-- **Partida do peer em `main()` (#5).** Importar o módulo abria a porta TCP e entrava no laço de rodadas, o que impedia testar o peer sem rede. Agora tudo isso está em `main()`, e [tests/test_peer.py](tests/test_peer.py) testa o relatório, a guarda de rodada e o envio sem rede.
-- **Métrica 3 (#7).** O comparisonServer compara o estado final das réplicas (hash, diferença de saldo, comandos com resultado diferente). Antes só media ordem, e a divergência do estado não aparecia em lugar nenhum.
-- **Sem endereço fixo (#15).** `SERVER_ADDR` e `GROUPMNGR_ADDR` caíam num IP fixo de uma máquina na nuvem quando faltavam, e as portas eram constantes. Agora tudo vem do ambiente, e a falta de um endereço obrigatório encerra o programa na partida com mensagem clara.
-- **Execução sem Compose (#16).** Scripts `run_servers.sh` e `run_peer.sh` com `--network host` e o guia [docs/execucao-distribuida.md](docs/execucao-distribuida.md).
-- **ACK casado por ID (#12).** O ACK era casado e respondido pelo IP de origem do pacote, que na nuvem pode não ser o IP registrado; o remetente retransmitia até desistir. Agora o ACK é casado pelo `acker` e enviado ao IP registrado do remetente, os dois tirados da lista de peers da rodada.
-
-Cada módulo novo tem testes de unidade sem rede em [tests/](tests/).
+- **Retransmissão não é perda.** O contador `retransmissions` inclui reenvios sem perda nenhuma, por exemplo o READY enviado a um peer que ainda não entrou na rodada: mensagem de rodada futura não recebe ACK, e o remetente a reenvia depois do timeout. Por isso houve retransmissões até sem netem (de 0 a 2 por peer e rodada, nos dois orderings).
+- **`acks sent`** é igual a `data sent` mais as duplicatas recebidas: cada duplicata (retransmissão cujo ACK se perdeu) recebe outro ACK.
+- **`lat_ms`** é o tempo entre o `multicast` de um comando e a sua aplicação **na própria réplica**, não nas outras. Na FIFO é perto de 0 porque a cópia própria volta pelo loopback, que no Docker não passa pela interface onde o `NETEM` age, e não espera ninguém. Na ordem total inclui a espera pelos TACKs dos outros peers.
+- **Use `NETEM`, não o `netsim`, para a Métrica 4.** O `netsim.py` atrasa também o envio para si mesmo e não atinge o ACK, que sai direto pelo socket; os números de latência e de custo ficariam distorcidos em relação a uma rede real. Todas as evidências desta parte usam `NETEM`.
 
 ## Limitações
 
-- **N fixo.** O tamanho do grupo é lido na partida (`N_PEERS`). O comparisonServer espera exatamente N relatórios, e cada rodada espera `READY` e `END` de N peers. Ninguém entra nem sai no meio do experimento.
-- **ID = posição na lista do GroupMngr.** O comparisonServer numera os peers pela ordem de `list()`, e o peer monta a tabela ID → IP com a mesma lista. Se a lista mudar de ordem entre rodadas, o mesmo processo pode receber outro ID. O ID estável (#8) fica para a Parte 3.
-- **Modo interativo não espera os N peers.** Com `AUTO_ROUNDS` o comparisonServer espera até 60 s pelos registros; no modo interativo ele chama `start` com quem já estiver na lista. Esperar os N peers também nesse modo (#9) fica para a Parte 3.
-- **Peer que reinicia trava os outros.** O processo novo começa da rodada 1, enquanto os outros estão numa rodada adiante. As mensagens dele são tratadas como de rodada passada, e os outros esperam o `READY` dele até o `ROUND_TIMEOUT_S` (120 s), quando a rodada termina com `ERROR`.
-- **Sem autenticação.** O XML-RPC (5678, 5679, 5680) e o UDP 6789 aceitam qualquer um que alcance a porta: dá para registrar um peer falso, chamar `start`, `stop` ou `submitLog`, ou injetar comandos no banco. O JSON validado impede execução de código, mas não impede um pacote forjado. Na nuvem, restrinja as portas aos IPs do grupo.
-- **A guarda de rodada lê a camada de entrega.** O `on_deliver` não recebe o número da rodada, então o peer descobre a rodada da entrega lendo `mcast.currentRound`. Uma camada de entrega nova (Parte 3) precisa expor a rodada que está entregando, ou passar a entregá-la no callback (ver a seção #5 do [CHANGES.md](CHANGES.md)).
-- **Um datagrama por comando**, de até 1024 bytes codificado, o tamanho do `recvfrom`.
-- **Divergência por projeto.** Nada nesta parte coordena a ordem entre remetentes. Ordem total, ordem causal, sequenciador e relógios de Lamport são das Partes 3 e 4.
+- Um peer parado trava a entrega de todos até o timeout da rodada; não há tolerância a falhas.
+- N fixo durante o experimento, e ID do peer dado pela posição na lista do GroupMngr.
+- Sem autenticação no XML-RPC nem no UDP.
+- O modo interativo do comparisonServer não espera os N peers se registrarem (pendente desde a Parte 2); use `AUTO_ROUNDS`.
+- Cada mensagem (CMD com o comando) cabe num datagrama de até 1024 bytes.
+- O custo da ordem total cresce com N² mensagens por comando; os experimentos usam N=3.
 
-## Ganchos para a Parte 3
+## Partes anteriores
 
-- **Interface de entrega estável.** `multicast(payload)` e `on_deliver(sender, seq, payload)`. Basta trocar a classe de entrega para trocar a garantia de ordem; `bank.py`, `workload.py` e o relatório ficam como estão.
-- **Aplicação desacoplada do FIFO.** `multicast.py` não importa a aplicação, e o peer não importa `socket`, `reliability` nem `transport`.
-- **Payload genérico.** O `DATA` carrega um `dict` qualquer. A camada de entrega não interpreta comandos.
-- **Réplica determinística.** Só inteiros, o estado é zerado por rodada e o `hash` é canônico. Mesma ordem de entrega dá o mesmo `hash` em qualquer máquina.
-- **Mesmo experimento, mesma medida.** O modo `tanenbaum` e o `WORKLOAD_SEED` reproduzem a carga, e a Métrica 3 (#7) é a medida que a Parte 3 precisa levar a "todas as réplicas iguais".
-- **ACK pelo ID (#12) e IDs estáveis (#8).** O protocolo já não depende do IP de origem do pacote; com a #8 deixa também de depender da ordem da lista.
+- **Parte 1** — [beatrizgerogiannis/mpcomm-parte1](https://github.com/beatrizgerogiannis/mpcomm-parte1): XML-RPC no lugar de sockets crus, multicast confiável em UDP e FIFO por remetente.
+- **Parte 2** — [beatrizgerogiannis/mpcomm-parte2](https://github.com/beatrizgerogiannis/mpcomm-parte2): banco replicado sobre o multicast FIFO, Métrica 3 e a divergência das réplicas medida.
 
-## Base: Parte 1
+## Equipe e contribuições
 
-Estado final na tag [`parte1-final`](https://github.com/beatrizgerogiannis/mpcomm-parte2/tree/parte1-final), com o [README completo da Parte 1](https://github.com/beatrizgerogiannis/mpcomm-parte2/blob/parte1-final/README.md). Em resumo:
+Contribuições desta parte, tiradas do histórico do git (`git log parte2-final..HEAD`):
 
-- **Cliente-servidor em XML-RPC.** As interações GroupMngr, comparisonServer e peer saíram de TCP com `pickle` e `recv` de tamanho fixo para `xmlrpc` da biblioteca padrão, nas mesmas portas. O `register` é idempotente por IP, e o `unregister` existe. A comparação sockets × RPC (linhas, bytes e tempo) está no README da tag. A integração está descrita em [docs/integracao-rpc.md](docs/integracao-rpc.md).
-- **Multicast confiável em UDP.** `READY`, `DATA` e `END` têm ACK positivo e retransmissão por timeout (`RETRANS_TIMEOUT_MS`, `MAX_RETRIES`). Duplicata recebe outro ACK e é descartada. As rodadas têm número, e há o teto `ROUND_TIMEOUT_S`. A lógica pura está em [reliability.py](reliability.py).
-- **FIFO por remetente.** A fila de hold-back segura uma sequência maior até a lacuna fechar. Evidência antes e depois: [docs/evidencias/fifo-antes.txt](docs/evidencias/fifo-antes.txt) e [docs/evidencias/fifo-depois.txt](docs/evidencias/fifo-depois.txt).
-- **Simulação de rede.** `NETEM` filtrado só para o UDP 6789, e [netsim.py](netsim.py) no processo. Execuções com RPC, confiabilidade e FIFO: [docs/evidencias/rpc-fifo-loss10.txt](docs/evidencias/rpc-fifo-loss10.txt) e [docs/evidencias/rpc-fifo-delay20-loss10.txt](docs/evidencias/rpc-fifo-delay20-loss10.txt).
-- **Verificação.** Métricas 1 e 2 no comparisonServer, [tests/check_logs.py](tests/check_logs.py) e [scripts/run_scenario.sh](scripts/run_scenario.sh).
-- **Correções do código original.** Espera ocupada, corrida do contador entre rodadas, índices da comparação, registro duplicado, `recv` truncado e `tc netem` derrubando ARP e TCP. Estão nos Passos 1 a 6 do [CHANGES.md](CHANGES.md).
+- **Beatriz Gerogiannis** (beatrizgerogiannis): contratos C1–C6 em `docs/contratos.md`; `total_order.py` e os seus testes; custo por rodada (C6) na camada FIFO e no relatório do peer; `TotalOrderMulticast` e a seleção por `ORDERING`; correções da revisão (validação do C5, teste de ordem da fila de saída, contrato da Métrica 4); evidências locais e o resumo FIFO × total; revisão e integração dos pull requests.
+- **Matheus**: Métrica 4 no comparisonServer e `tests/test_cost.py`; `ORDERING` no Compose e nos scripts, e a matriz de experimentos `scripts/run_experiments.sh`; diagramas em `docs/diagramas.md`.
+- **Geovanne** (Geovanne19): CONTRIBUICAO_PENDENTE
