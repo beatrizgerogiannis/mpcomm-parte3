@@ -147,6 +147,8 @@ def waitForLogsAndCompare(N_MSGS):
 	# of this round sent a C2 report, so Metrics 1 and 2 stay as they are otherwise.
 	if comparisonService.reports and len(comparisonService.reports) == len(msgs):
 		print_replica_consistency(comparisonService.reports)
+	# Every round, after Metric 3. Reports without stats stay valid for Metrics 1–3.
+	print_cost(comparisonService.reports)
 
 def check_fifo_and_completeness(logs, n_msgs, n_peers=None):
 	"""
@@ -287,6 +289,69 @@ def print_replica_consistency(reports):
 	print('  Balance diff: ' + ' '.join(parts))
 	print('  Commands with different results: ' + str(result['divergent_commands']))
 	return result
+
+
+def _nearest_rank(values, numerator, denominator):
+	# L[ceil(q * len(L)) - 1], q = numerator/denominator. An empty list is 0.
+	if not values:
+		return 0
+	ordered = sorted(values)
+	rank = (numerator * len(ordered) + denominator - 1) // denominator
+	return ordered[rank - 1]
+
+
+def cost_summary(reports):
+	# C6. None when the round has no reports or any report has no usable stats.
+	# per_cmd is datagrams/cmds (0.0 when cmds is 0). p50 and p95 are nearest-rank
+	# over every lat_ms; max is the largest. ordering is the shared value, or mixed.
+	if not reports:
+		return None
+	collected = []
+	needed = ('ordering', 'cmds_sent', 'data_sent', 'acks_sent', 'retransmissions', 'lat_ms')
+	for report in reports:
+		stats = report.get('stats') if isinstance(report, dict) else None
+		if not isinstance(stats, dict) or any(name not in stats for name in needed):
+			return None
+		if not isinstance(stats['lat_ms'], (list, tuple)):
+			return None
+		collected.append(stats)
+	cmds = 0
+	datagrams = 0
+	latencies = []
+	orderings = []
+	for stats in collected:
+		cmds += stats['cmds_sent']
+		datagrams += stats['data_sent'] + stats['acks_sent'] + stats['retransmissions']
+		latencies.extend(stats['lat_ms'])
+		orderings.append(stats['ordering'])
+	ordering = orderings[0] if all(item == orderings[0] for item in orderings) else 'mixed'
+	return {
+		'cmds': cmds,
+		'datagrams': datagrams,
+		'per_cmd': (datagrams / cmds) if cmds else 0.0,
+		'p50': _nearest_rank(latencies, 1, 2),
+		'p95': _nearest_rank(latencies, 95, 100),
+		'max': max(latencies) if latencies else 0,
+		'ordering': ordering,
+	}
+
+
+def print_cost(reports):
+	# Fixed line, once per round. Missing stats is n/a, never ERROR or WARNING.
+	summary = cost_summary(reports)
+	if summary is None:
+		print('Metric 4 (cost): n/a (no stats in reports)')
+		return None
+	print('Metric 4 (cost): ordering=%s cmds=%s datagrams=%s per_cmd=%s lat_p50_ms=%s lat_p95_ms=%s lat_max_ms=%s' % (
+		summary['ordering'],
+		summary['cmds'],
+		summary['datagrams'],
+		'%.2f' % summary['per_cmd'],
+		summary['p50'],
+		summary['p95'],
+		summary['max'],
+	))
+	return summary
 
 
 if __name__ == "__main__":
