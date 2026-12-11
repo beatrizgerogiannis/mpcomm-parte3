@@ -1,5 +1,7 @@
 # Execução em máquinas separadas
 
+Para a visão geral do projeto e a explicação de `ORDERING` (`fifo` vs. `total`), veja o [README](../README.md).
+
 Os servidores ficam numa máquina. Cada peer fica numa máquina, porque a porta UDP 6789 é a do host: dois peers no mesmo host disputam essa porta. Não há endereço escrito no código. Quem sobe o processo informa o endereço por variável de ambiente.
 
 O Compose continua válido para o teste local com rede bridge. Este guia é o caminho sem Compose, com `--network host`, que a demonstração na nuvem usa.
@@ -7,8 +9,8 @@ O Compose continua válido para o teste local com rede bridge. Este guia é o ca
 ## Pré-requisitos
 
 - Docker, com permissão para `docker build` e `docker run`.
-- O repositório nesta máquina (os servidores compilam a imagem `mpcomm-parte2`).
-- Nas máquinas dos peers, a mesma imagem. O jeito simples é ter o repositório lá e deixar `scripts/run_servers.sh` construir a imagem uma vez, ou copiar a imagem. `scripts/run_peer.sh` não constrói: se a imagem não existir, ele para e diz isso.
+- O repositório nesta máquina (os servidores compilam a imagem `mpcomm-parte3`).
+- Nas máquinas dos peers, o repositório: `scripts/run_peer.sh` constrói a imagem `mpcomm-parte3` sozinho.
 - Um shell com `sh`. No Linux, `bash scripts/run_servers.sh`.
 
 `--network host` no Linux usa a rede da própria máquina. No Docker Desktop (Windows ou Mac) os contêineres compartilham a rede da VM do Docker: entre eles, `127.0.0.1` funciona; o `localhost` do Windows muitas vezes não alcança essas portas. A conferência é `docker logs`, não o navegador do Windows.
@@ -32,6 +34,7 @@ Opcionais:
 | `AUTO_ROUNDS` | vazio | lista de mensagens por rodada, por exemplo `1` ou `20,20`. Vazio deixa o comparisonServer pedindo teclado, e com `docker run -d` não há teclado |
 | `WORKLOAD` | `random` | `random` ou `tanenbaum` |
 | `WORKLOAD_SEED` | `42` | semente do `random`. Use o mesmo valor em todas as máquinas: os comandos de cada peer vêm de `WORKLOAD_SEED`, da rodada e do ID |
+| `ORDERING` | `fifo` | `fifo` ou `total`; `total` liga a ordem total de Lamport. Use o mesmo valor no servidor e em todos os peers |
 | `PEER_ADVERTISE_IP` | vazio | se definida, é o IP que o peer registra. Tem prioridade sobre o modo abaixo |
 | `PEER_IP_MODE` | `public` | `public` consulta o ipify; `local` usa o nome desta máquina |
 | `NETEM` | vazio | parâmetros do `tc netem`, por exemplo `delay 50ms 40ms` |
@@ -64,12 +67,14 @@ export N_PEERS=<quantidade de peers>
 export AUTO_ROUNDS=1
 export WORKLOAD=random
 export WORKLOAD_SEED=42
+export ORDERING=total
 sh scripts/run_servers.sh
 ```
 
-Espere os dois contêineres de pé (`docker ps`). Em cada máquina de peer, com os mesmos `SERVER_ADDR`, `GROUPMNGR_ADDR`, `N_PEERS`, `WORKLOAD` e `WORKLOAD_SEED`:
+Espere os dois contêineres de pé (`docker ps`). Em cada máquina de peer, com os mesmos `SERVER_ADDR`, `GROUPMNGR_ADDR`, `N_PEERS`, `WORKLOAD`, `WORKLOAD_SEED` e `ORDERING`:
 
 ```sh
+export ORDERING=total
 export PEER_ADVERTISE_IP=<endereço que os outros usam para chegar neste peer>
 sh scripts/run_peer.sh
 ```
@@ -119,8 +124,6 @@ Se usou `NETEM`, remover o contêiner não desfaz o `tc` sozinho. Na interface q
 **Docker Desktop.** `127.0.0.1` no Windows pode não ser o `127.0.0.1` dos contêineres com `--network host`. Para a prova local abaixo, leia `docker logs`. Na nuvem Linux, `--network host` é a rede da VM.
 
 **`AUTO_ROUNDS` vazio.** O comparisonServer espera um número digitado. Em segundo plano não há stdin. Defina `AUTO_ROUNDS`.
-
-**Imagem ausente no peer.** `run_peer.sh` para com `ERROR: Docker image mpcomm-parte2 was not found`. Construa antes com `run_servers.sh` ou `docker build -t mpcomm-parte2 .`.
 
 ## Prova local: uma máquina, um peer
 
